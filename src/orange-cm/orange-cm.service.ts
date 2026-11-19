@@ -136,7 +136,12 @@ export class OrangeCmService {
   /**
    * Construit un agent TLS avec le certificat intermédiaire DigiCert ajouté
    * aux racines par défaut (la chaîne d'`apistore.orange.cm` est incomplète).
-   * Sans CA fourni, `undefined` → TLS standard de Node, vérification active.
+   * Sources du CA, par priorité :
+   *  1. contenu PEM (`caCert` / `ORANGE_CA_CERT`);
+   *  2. fichier (`caCertPath` / `ORANGE_CA_CERT_PATH`);
+   *  3. bundle DigiCert embarqué dans le projet (`certs/digicert-...pem`) —
+   *     défaut, pour que la voie native fonctionne sans saisie admin du PEM.
+   * Sans CA, `undefined` → TLS standard de Node, vérification toujours active.
    */
   private buildTlsAgent(creds: Record<string, any>): https.Agent | undefined {
     const pem =
@@ -147,16 +152,23 @@ export class OrangeCmService {
     const path = creds.caCertPath ?? creds.ORANGE_CA_CERT_PATH ?? undefined;
 
     let caContents = '';
-    if (typeof pem === 'string' && pem.trim()) {
-      caContents = pem.trim();
-    } else if (typeof path === 'string' && path.trim()) {
-      try {
+    try {
+      if (typeof pem === 'string' && pem.trim()) {
+        caContents = pem.trim();
+      } else if (typeof path === 'string' && path.trim()) {
         caContents = fs.readFileSync(path.trim(), 'utf8');
-      } catch {
-        this.logger.warn(
-          `Orange CM: could not read CA cert file "${path}" — falling back to Node default roots (TLS still verified).`,
-        );
+      } else {
+        // Cert intermédiaire DigiCert embarqué (voir §Chaîne TLS apistore).
+        const bundle = [
+          'certs/digicert-global-g2-tls-rsa-sha256-2020-ca1.pem',
+          process.env.ORANGE_CA_CERT_PATH || '',
+        ].find((p) => p && fs.existsSync(p));
+        if (bundle) caContents = fs.readFileSync(bundle, 'utf8');
       }
+    } catch (err: any) {
+      this.logger.warn(
+        `Orange CM: could not read CA cert (${(err as Error)?.message ?? err}) — falling back to Node default roots (TLS still verified).`,
+      );
     }
 
     if (!caContents) return undefined;
@@ -314,8 +326,11 @@ export class OrangeCmService {
               amount: String(input.amount),
               subscriberMsisdn: input.subscriberMsisdn,
               pin: this._pin,
-              orderId: input.orderId,
-              description: input.description,
+              // Orange exige `OrderId` ≤ 20 caractères : on tronque depuis la
+              // FIN (portion unique : timestamp + aléa) pour rester unique et
+              // stable (idempotence) sans casser la contrainte de format.
+              orderId: String(input.orderId || '').slice(-20),
+              description: String(input.description || '').slice(0, 200),
               payToken: input.payToken,
             },
           }),

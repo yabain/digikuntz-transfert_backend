@@ -236,6 +236,30 @@ describe('OrangeCmService', () => {
       ).resolves.toBeUndefined();
     });
 
+    it('tronque orderId à 20 caractères (contrainte Orange OrderId ≤ 20)', async () => {
+      const { service, request } = buildService({
+        request: payRequestMock({ data: { status: 'ok' } }),
+      });
+      const LONG = 'txOm-1795100000000-0123456789abcdef'; // > 20 chars
+
+      await service.pay({
+        payToken: 'pay-token-1',
+        subscriberMsisdn: '237691224472',
+        amount: 100,
+        orderId: LONG,
+        description: 'desc',
+        notifUrl: 'https://api.example/orange-cm/notify',
+      });
+
+      // L'appel 0 est le token OAuth ; l'appel 1 est /mp/pay.
+      const call = request.mock.calls[1][0] as HttpCall & {
+        data?: Record<string, unknown>;
+      };
+      expect(String(call.data?.orderId).length).toBeLessThanOrEqual(20);
+      // La portion unique (fin) est conservée, pour stabilité/idempotence.
+      expect(String(call.data?.orderId)).toBe(LONG.slice(-20));
+    });
+
     it('envoie en 400 une erreur métier retournée par Orange (statut FAILED)', async () => {
       const request = jest
         .fn()

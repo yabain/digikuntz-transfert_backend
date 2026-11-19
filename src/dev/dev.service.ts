@@ -1231,7 +1231,9 @@ export class DevService {
         phone: String(data.phone || '').replace(/^00/, ''),
         email: data.email || '',
         name: data.name || 'Customer',
-        country: data.country || '',
+        // Le résolveur natif attend l'ISO2 (ex. 'CM'), pas le nom complet
+        // (ex. 'CAMEROON') fourni par le payload /dev/direct-charge.
+        country: this.normalizeCountryToIso2(data.country) || 'CM',
         gatewayType,
       },
       {
@@ -1407,6 +1409,43 @@ export class DevService {
       // Première vérification immédiate (pas d'attente de 5s au démarrage).
       void tick();
     });
+  }
+
+  /**
+   * Normalise un libellé de pays fourni par le payload `/dev/*` vers son code
+   * ISO2 (ex. 'Cameroon'/'CAMEROON'/'CMR' → 'CM', 'Nigeria' → 'NG', ...). Si
+   * déjà ISO2, laisse tel quel ; sinon retourne `''`.
+   */
+  private normalizeCountryToIso2(value: unknown): string {
+    const input = String(value ?? '').trim().toUpperCase();
+    if (!input) return '';
+    if (/^[A-Z]{2}$/.test(input)) return input; // déjà ISO2
+    const map: Record<string, string> = {
+      CAMEROON: 'CM',
+      CMR: 'CM',
+      REPUBLIQUEDUCAMEROUN: 'CM',
+      SENEGAL: 'SN',
+      SN: 'SN',
+      BURKINAFASO: 'BF',
+      BFA: 'BF',
+      COTEDIVOIRE: 'CI',
+      'COTE D\'IVOIRE': 'CI',
+      IVORYCOAST: 'CI',
+      CIV: 'CI',
+      MALI: 'ML',
+      MLI: 'ML',
+      GHANA: 'GH',
+      GHA: 'GH',
+      NIGERIA: 'NG',
+      NGA: 'NG',
+      KENYA: 'KE',
+      KEN: 'KE',
+      UGANDA: 'UG',
+      UGA: 'UG',
+      RWANDA: 'RW',
+      RWA: 'RW',
+    };
+    return map[input] ?? '';
   }
 
   /** Bornes min/max de la méthode (0 = pas de borne), identiques à l'existant. */
