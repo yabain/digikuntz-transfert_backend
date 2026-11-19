@@ -10,6 +10,7 @@
  */
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { DevService } from './dev.service';
+import { OrangeCmService } from 'src/orange-cm/orange-cm.service';
 import { TStatus } from 'src/transaction/transaction.schema';
 
 const ORANGE_NUMBER = '691224472'; // 69x → ORANGEMONEY (CM, XAF)
@@ -45,6 +46,9 @@ function buildHarness(overrides: {
   configuredMethod?: Record<string, any> | null;
   nativeRouteResult?: any;
   nativeRouteError?: unknown;
+  devWebhookUrl?: string;
+  devFallbackUrl?: string;
+  orangeCm?: any;
 } = {}) {
   const transactionService = {
     validateTransactionLimit: jest.fn().mockResolvedValue(undefined),
@@ -75,6 +79,8 @@ function buildHarness(overrides: {
   const payinService = {
     generateTxRef: jest.fn().mockReturnValue('txDirect-1'),
     createPendingPayin: jest.fn().mockResolvedValue({}),
+    getPayinByTxRef: jest.fn().mockResolvedValue({ meta: { payToken: 'pay-token-1' } }),
+    markNativeCmTerminal: jest.fn().mockResolvedValue(undefined),
   };
   const fwService = {
     directMobileMoneyCharge: jest
@@ -104,8 +110,8 @@ function buildHarness(overrides: {
       id: 'dev-1',
       userId: 'user-1',
       status: true,
-      webhookUrl: '',
-      fallbackUrl: '',
+      webhookUrl: overrides.devWebhookUrl ?? '',
+      fallbackUrl: overrides.devFallbackUrl ?? '',
       secretKey: 'enc-sk',
       publicKey: 'enc-pk',
     }),
@@ -147,6 +153,15 @@ function buildHarness(overrides: {
     }),
   };
 
+  const orangeCmService = overrides.orangeCm
+    ? {
+        getStatus: jest.fn().mockImplementation(async () => overrides.orangeCm),
+        // mapStatusToLocal est statique sur la classe ; on le référence pour
+        // satisfaire l'usage dans DevService.
+        mapStatusToLocal: OrangeCmService.mapStatusToLocal,
+      }
+    : undefined;
+
   const service = new DevService(
     devModel as any,
     transactionService as any,
@@ -161,6 +176,7 @@ function buildHarness(overrides: {
     config as any,
     payinRouteService as any,
     systemService as any,
+    overrides.orangeCm ? (orangeCmService as any) : undefined,
   );
 
   return {
@@ -172,6 +188,7 @@ function buildHarness(overrides: {
     devModel,
     systemService,
     payinRouteService,
+    orangeCmService,
   };
 }
 
@@ -259,6 +276,46 @@ describe('DevService.createDirectPayinTransaction — config devise par défaut'
     expect(harness.fwService.directMobileMoneyCharge).toHaveBeenCalledTimes(1);
     expect(harness.payinRouteService.resolve).not.toHaveBeenCalled();
     expect(result.data.paymentMethodCode).toBe('ORANGEMONEY');
+  });
+
+  it('la transaction native reçoit le callbackUrl (webhook du dev) et la commissionPayer', async () => {
+    harness = buildHarness({
+      configuredMethod: payinMethod({ gatewayId: orangeGateway }),
+      devWebhookUrl: 'https://client.example.com/webhook',
+    });
+    const methodOwner = harness.payinRouteService;
+
+    await harness.service.createDirectPayinTransaction(payload(), 'user-1');
+
+    expect(methodOwner.resolve).toHaveBeenCalledTimes(1);
+    const transactionArg = methodOwner.resolve.mock.calls[0][0] as any;
+    // Le callbackUrl de la transaction porte le webhookUrl du dev → la
+    // TransactionService.sendCallback notifiera l'app externe du statut.
+    expect(transactionArg.callbackUrl).toBe('https://client.example.com/webhook');
+    // Commission payeur résolue comme le chemin Flutterwave.
+    expect(transactionArg.commissionPayer).toBe('customer');
+  });
+
+  it('répond immédiatement en pending, puis crédite en arrière-plan quand Orange confirme SUCCESSFUL', async () => {
+    harness = buildHarness({
+      configuredMethod: payinMethod({ gatewayId: orangeGateway }),
+      devWebhookUrl: 'https://client.example.com/webhook',
+      orangeCm: { status: 'SUCCESSFUL' },
+    });
+
+    const result = await harness.service.createDirectPayinTransaction(payload(), 'user-1');
+
+    // La réponse est immédiate (pending) : le polling async ne bloque pas la requête.
+    expect(result.data.chargeStatus).toBe('pending');
+    // Le premier tick du polling (immédiat) confirme SUCCESSFUL → crédit idempotent.
+    // On laisse les microtasks/le premier tick s'exécuter.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(harness.fwService.processSuccessfulPayin).toHaveBeenCalled();
+    expect(harness.payinService.markNativeCmTerminal).toHaveBeenCalledWith(
+      'txNative-1',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('refuse 400 CONFIGURED_METHOD_DISABLED si la méthode configurée n’est pas active au payin', async () => {

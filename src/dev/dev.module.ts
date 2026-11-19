@@ -13,6 +13,7 @@ import { BalanceModule } from 'src/balance/balance.module';
 import { PayoutModule } from 'src/payout/payout.module';
 import { PaymentMethodModule } from 'src/payment-method/payment-method.module';
 import { SystemModule } from 'src/system/system.module';
+import { OrangeCmModule } from 'src/orange-cm/orange-cm.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { SystemModule } from 'src/system/system.module';
     forwardRef(() => PayoutModule),
     forwardRef(() => PaymentMethodModule),
     SystemModule,
+    OrangeCmModule,
     MongooseModule.forFeature([{ name: 'Dev', schema: DevSchema }]),
   ],
   providers: [DevService, CryptService],

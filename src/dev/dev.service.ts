@@ -14,6 +14,7 @@ import { BalanceService } from 'src/balance/balance.service';
 import { PayoutService } from 'src/payout/payout.service';
 import { PaymentMethodService } from 'src/payment-method/payment-method.service';
 import { SystemService } from 'src/system/system.service';
+import { OrangeCmService } from 'src/orange-cm/orange-cm.service';
 import { TStatus } from 'src/transaction/transaction.schema';
 import { PayinStatus } from 'src/payin/payin.schema';
 import { AuditLogService } from '../audit-log/audit-log.service';
@@ -43,6 +44,7 @@ export class DevService {
     private readonly config: ConfigService,
     private readonly payinRouteService?: PayinRouteService,
     private readonly systemService?: SystemService,
+    private readonly orangeCmService?: OrangeCmService,
   ) { }
 
   async getDevDataById(devId): Promise<any> {
@@ -1172,6 +1174,32 @@ export class DevService {
       );
     }
 
+    // Alignement sur le chemin Flutterwave historique : le callbackUrl de la
+    // transaction doit porter le webhookUrl du dev (notification serveur-à-
+    // serveur du statut aux apps externes), et la commission payeur doit être
+    // résolue. Sans `callbackUrl`, TransactionService.sendCallback est
+    // silencieux → l'app externe ne reçoit jamais la mise à jour de statut.
+    let callbackUrl: string | undefined = data.callbackUrl
+      ? this.normalizeCallbackUrl(data.callbackUrl, 'callbackUrl')
+      : undefined;
+    const devData = await this.getDevDataByUserId(userId);
+    const webhookUrl = devData?.webhookUrl
+      ? this.normalizeCallbackUrl(devData.webhookUrl, 'webhookUrl')
+      : undefined;
+    if (!callbackUrl && devData?.fallbackUrl) {
+      const fallbackCallbackUrl = this.safeNormalizeCallbackUrl(devData.fallbackUrl, 'fallbackUrl');
+      if (fallbackCallbackUrl) callbackUrl = fallbackCallbackUrl;
+    }
+
+    const directUser = await this.userService.getUserById(userId).catch(() => null);
+    const requestedDirectPayer = (data as any)?.commissionPayer;
+    const directCommissionPayer =
+      requestedDirectPayer === 'customer' || requestedDirectPayer === 'organization'
+        ? requestedDirectPayer
+        : directUser?.commissionPayer === 'organization'
+          ? 'organization'
+          : 'customer';
+
     const transactionData = {
       estimation: data.estimation,
       transactionType: 'apiCall',
@@ -1189,7 +1217,11 @@ export class DevService {
       status: TStatus.PAYINPENDING,
       payinMode: 'direct',
       transactionRef: this.transactionService.generateInRef(),
+      commissionPayer: directCommissionPayer,
       ...(gatewayId ? { gatewayId } : {}),
+      // Le callbackUrl de la transaction porte le webhookUrl du dev : le flux
+      // API notifie les apps externes à chaque changement de statut.
+      ...(webhookUrl && { callbackUrl: webhookUrl }),
     };
 
     const result = await this.payinRouteService.resolve(
@@ -1213,7 +1245,7 @@ export class DevService {
     // Construit la réponse /dev/direct-charge à partir du résultat natif.
     const txRef = result?.txRef || '';
     const provider = String(result?.provider || gatewayType);
-    const chargeStatus = result?.chargeStatus || 'pending';
+    let chargeStatus = result?.chargeStatus || 'pending';
 
     // Récupère la transaction persistée pour le format historique.
     let savedTransaction: any = null;
@@ -1224,6 +1256,44 @@ export class DevService {
         );
       } catch {
         savedTransaction = null;
+      }
+    }
+
+    // Réponse IMMÉDIATE : l'initiation d'encaissement est complète, on répond
+    // `pending` sans bloquer la requête sur la confirmation Orange.
+    //
+    // Puis on démarre un polling ASYNCHRONE en arrière-plan (toutes les 5s,
+    // pendant au plus ~30s) : dès qu'Orange confirme `SUCCESSFUL`, on marque le
+    // payin terminal et on crédite le solde IMMÉDIATEMENT (chemin idempotent
+    // `processSuccessfulPayin`). Si la confirmation dépasse 30s, on laisse le
+    // cron natif (30s) poursuivre en filet de sécurité (idempotent).
+    if (
+      chargeStatus === 'pending' &&
+      !result?.redirect_url &&
+      gatewayType === 'orange_cm' &&
+      this.orangeCmService &&
+      txRef
+    ) {
+      let payToken = '';
+      try {
+        const payin = await this.payinService.getPayinByTxRef(txRef);
+        payToken = String(payin?.meta?.payToken || '');
+      } catch {
+        payToken = '';
+      }
+      if (payToken) {
+        const transactionId = result?.transactionId
+          ? String(result.transactionId)
+          : savedTransaction?._id
+            ? String(savedTransaction._id)
+            : '';
+        // Polling en arrière-plan, ne bloque pas la réponse HTTP.
+        void this.runQuickNativePoll({
+          payToken,
+          txRef,
+          transactionId,
+          savedTransaction,
+        });
       }
     }
 
@@ -1260,6 +1330,82 @@ export class DevService {
         : {}),
       ...(result?.fallback ? { fallback: result.fallback } : {}),
       ...(result?.directCharge ? { directCharge: result.directCharge } : {}),
+    });
+  }
+
+  /**
+   * Polling ASYNCHRONE de confirmation d'un direct-charge natif Orange CM.
+   * Ne bloque PAS la requête HTTP : il tourne toutes les 5s, pendant au plus
+   * ~30s (6 tentatives), et s'arrête dès confirmation. À l'issue (confirmation
+   * ou expiration), le cron natif prend le relais en filet idempotent.
+   *
+   * Une confirmation `SUCCESSFUL` marque le payin terminal puis crédite via
+   * `processSuccessfulPayin` (claim atomique + clés uniques → aucun double
+   * crédit, qu'importe que le polling, le cron ou le webhook s'exécutent).
+   */
+  private async runQuickNativePoll(params: {
+    payToken: string;
+    txRef: string;
+    transactionId: string;
+    savedTransaction: any;
+  }): Promise<void> {
+    const QUICK_POLL_INTERVAL_MS = 5_000;
+    const QUICK_POLL_MAX_ATTEMPTS = 6; // ~30s max
+    let attempts = 0;
+
+    return new Promise<void>((resolve) => {
+      const tick = async (): Promise<void> => {
+        attempts += 1;
+        try {
+          const remote = await this.orangeCmService!.getStatus(params.payToken);
+          const mapped = OrangeCmService.mapStatusToLocal(remote.status);
+          if (mapped === 'successful') {
+            // Confirmation prouvée : terminal + crédit immédiat.
+            try {
+              await this.payinService.markNativeCmTerminal(
+                params.txRef,
+                PayinStatus.SUCCESSFUL,
+                { raw: remote.data ?? remote },
+              );
+            } catch {
+              // best-effort : le cron re-marquera si besoin
+            }
+            if (params.transactionId) {
+              try {
+                await this.fwService.processSuccessfulPayin(
+                  params.savedTransaction ?? { _id: params.transactionId },
+                  params.transactionId,
+                );
+              } catch (err: any) {
+                this.logger.warn(
+                  `Native poll: credit failed (${err?.message ?? err}); cron will retry`,
+                );
+              }
+            }
+            clearInterval(timer);
+            resolve();
+            return;
+          }
+          if (mapped === 'failed' || mapped === 'cancelled') {
+            // Échec confirmé : on arrête, le cron finalisera l'état.
+            clearInterval(timer);
+            resolve();
+            return;
+          }
+        } catch {
+          // Erreur transitoire de statut : on retente au prochain tick.
+        }
+        if (attempts >= QUICK_POLL_MAX_ATTEMPTS) {
+          // 30s écoulées : on laisse le cron natif poursuivre (idempotent).
+          clearInterval(timer);
+          resolve();
+        }
+      };
+
+      const timer = setInterval(tick, QUICK_POLL_INTERVAL_MS);
+      timer.unref?.();
+      // Première vérification immédiate (pas d'attente de 5s au démarrage).
+      void tick();
     });
   }
 
