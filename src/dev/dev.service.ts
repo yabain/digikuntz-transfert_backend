@@ -7,11 +7,13 @@ import * as mongoose from 'mongoose';
 import { TransactionService } from 'src/transaction/transaction.service';
 import { PayinService } from 'src/payin/payin.service';
 import { FlutterwaveService } from 'src/flutterwave/flutterwave.service';
+import { PayinRouteService } from 'src/flutterwave/payin-route.service';
 import { UserService } from 'src/user/user.service';
 import { CryptService } from './crypt.service';
 import { BalanceService } from 'src/balance/balance.service';
 import { PayoutService } from 'src/payout/payout.service';
 import { PaymentMethodService } from 'src/payment-method/payment-method.service';
+import { SystemService } from 'src/system/system.service';
 import { TStatus } from 'src/transaction/transaction.schema';
 import { PayinStatus } from 'src/payin/payin.schema';
 import { AuditLogService } from '../audit-log/audit-log.service';
@@ -39,6 +41,8 @@ export class DevService {
     private paymentMethodService: PaymentMethodService,
     private auditLog: AuditLogService,
     private readonly config: ConfigService,
+    private readonly payinRouteService?: PayinRouteService,
+    private readonly systemService?: SystemService,
   ) { }
 
   async getDevDataById(devId): Promise<any> {
@@ -744,12 +748,60 @@ export class DevService {
       }
     }
 
-    // Routage : sans `paymentMethodCode`, la devise du payload choisit la méthode
-    // active d'encaissement Flutterwave, dont l'opérateur correspond au numéro.
-    // Un `paymentMethodCode` explicite reste accepté et validé comme avant.
-    const method = data.paymentMethodCode
-      ? await this.findRequestedDirectPayinMethod(data.paymentMethodCode, data.currency)
-      : await this.resolveActiveDirectPayinMethod(data.currency, data.phone);
+    // Routage de la méthode d'encaissement pour /dev/direct-charge.
+    // 1. L'opérateur du numéro est dérivé (ORANGEMONEY / MTN / …). Si une méthode
+    //    par défaut est configurée pour la paire (devise, opérateur) — admin →
+    //    config direct-charge —, elle est utilisée en priorité (choix admin).
+    // 2. Sinon, sans `paymentMethodCode`, l'opérateur du numéro choisit la
+    //    méthode active Flutterwave. Un `paymentMethodCode` explicite reste
+    //    accepté et validé comme avant.
+    // Une méthode configurée native (orange_cm / mtn_cm) routée via
+    // `PayinRouteService.resolve` ; une méthode Flutterwave via le chemin
+    // historique direct.
+    let operator: string | undefined;
+    try {
+      operator = resolveMobileMoneyNetwork({
+        phone: data.phone,
+        currency: String(data.currency || '').toUpperCase(),
+      }).network;
+    } catch {
+      // Numéro/opérateur non résolu : pas de config (devise, opérateur)
+      // applicable → on laisse le chemin historique gérer l'erreur.
+      operator = undefined;
+    }
+
+    const configuredDefault =
+      operator && this.systemService
+        ? await this.resolveDirectChargeDefaultMethod(data.currency, operator)
+        : null;
+
+    if (configuredDefault && configuredDefault.gatewayType !== 'flutterwave') {
+      // Voie native Cameroun configurée par l'admin : le routage centralisé
+      // gère persist-then-charge + push + réconciliation.
+      if (!this.payinRouteService) {
+        throw new HttpException(
+          { message: 'Native direct charge router unavailable' },
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      return this.routeNativeDirectCharge(
+        {
+          ...data,
+          country: data.country || '',
+        },
+        userId,
+        configuredDefault.gatewayType as 'orange_cm' | 'mtn_cm',
+        configuredDefault.gatewayId,
+      );
+    }
+
+    // Méthode finalement retenue pour un débit Flutterwave (configurée par
+    // l'admin OU résolue par opérateur / paymentMethodCode).
+    const method: any = configuredDefault
+      ? configuredDefault.method
+      : data.paymentMethodCode
+        ? await this.findRequestedDirectPayinMethod(data.paymentMethodCode, data.currency)
+        : await this.resolveActiveDirectPayinMethod(data.currency, data.phone);
     this.assertAmountWithinMethodLimits(method, Number(data.estimation));
     // Frais : le flux développeur facture le taux SYSTÈME (`invoiceTaxes`),
     // pas le taux de la méthode. `method` ne sert ici qu'à valider la devise,
@@ -1032,6 +1084,183 @@ export class DevService {
       );
     }
     return method;
+  }
+
+  /**
+   * Résout la méthode de paiement par défaut configurée pour une paire
+   * (devise, opérateur) — config admin direct-charge. Si présente, charge la
+   * méthode et renvoie son `gatewayType` (flutterwave | orange_cm | mtn_cm).
+   * @returns `null` si aucune méthode par défaut n'est configurée pour cette paire.
+   */
+  private async resolveDirectChargeDefaultMethod(
+    currency: string,
+    operator: string,
+  ): Promise<{ method: any; gatewayType: string; gatewayId?: string } | null> {
+    const currencyCode = String(currency || '').trim().toUpperCase();
+    const operatorUpper = String(operator || '').trim().toUpperCase();
+    if (!this.systemService) return null;
+
+    let rows: { currency: string; operator: string; paymentMethodId: string }[];
+    try {
+      rows = await this.systemService.getDirectChargePayinMethods();
+    } catch {
+      return null;
+    }
+
+    const row = (rows || []).find(
+      (r) => r.currency === currencyCode && r.operator === operatorUpper,
+    );
+    if (!row?.paymentMethodId) return null;
+
+    try {
+      const method = await this.paymentMethodService.findById(row.paymentMethodId);
+      if (!method || method.statusPayin !== true) {
+        throw new HttpException(
+          {
+            message: `Configured default payin method for ${currencyCode}/${operatorUpper} is not active for payin`,
+            code: 'CONFIGURED_METHOD_DISABLED',
+          },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      const gatewayType = String((method as any)?.gatewayId?.type || '').toLowerCase();
+      if (!['flutterwave', 'orange_cm', 'mtn_cm'].includes(gatewayType)) {
+        throw new HttpException(
+          {
+            message: `Configured default payin method for ${currencyCode}/${operatorUpper} has unsupported gateway`,
+            code: 'CONFIGURED_METHOD_UNSUPPORTED_GATEWAY',
+          },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      const gatewayId = (method as any)?.gatewayId?._id
+        ? String((method as any).gatewayId._id)
+        : (method as any)?.gatewayId
+          ? String((method as any).gatewayId)
+          : undefined;
+      return { method, gatewayType, gatewayId };
+    } catch (error: any) {
+      if (error instanceof NotFoundException) {
+        throw new HttpException(
+          {
+            message: `Configured default payin method for ${currencyCode}/${operatorUpper} no longer exists`,
+            code: 'CONFIGURED_METHOD_NOT_FOUND',
+          },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Route un direct-charge `/dev` vers la voie NATIVE Cameroun (orange_cm /
+   * mtn_cm) via le routage centralisé `PayinRouteService.resolve` (persist-then-
+   * charge + push + réconciliation native). La réponse est ramenée au format
+   * historique `/dev/direct-charge` (`{ id, status, data }`).
+   */
+  private async routeNativeDirectCharge(
+    data: any,
+    userId: any,
+    gatewayType: 'orange_cm' | 'mtn_cm',
+    gatewayId?: string,
+  ): Promise<any> {
+    if (!this.payinRouteService) {
+      throw new HttpException(
+        { message: 'Native direct charge router unavailable' },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    const transactionData = {
+      estimation: data.estimation,
+      transactionType: 'apiCall',
+      userId,
+      senderId: userId,
+      senderName: 'API Call: ' + (data.name || 'Customer'),
+      senderEmail: data.email || '',
+      senderContact: data.phone,
+      senderCurrency: data.currency,
+      receiverId: userId,
+      receiverName: data.name || 'Customer',
+      receiverEmail: data.email || '',
+      receiverContact: data.phone,
+      receiverCurrency: data.currency,
+      status: TStatus.PAYINPENDING,
+      payinMode: 'direct',
+      transactionRef: this.transactionService.generateInRef(),
+      ...(gatewayId ? { gatewayId } : {}),
+    };
+
+    const result = await this.payinRouteService.resolve(
+      transactionData,
+      {
+        method: 'mobile_money',
+        phone: String(data.phone || '').replace(/^00/, ''),
+        email: data.email || '',
+        name: data.name || 'Customer',
+        country: data.country || '',
+        gatewayType,
+      },
+      {
+        flow: 'transfer' as any,
+        userId,
+        meta: { transactionType: 'apiCall', flow: 'native_cm', source: '/dev/direct-charge' },
+        label: 'DevAPI Direct-Charge',
+      },
+    );
+
+    // Construit la réponse /dev/direct-charge à partir du résultat natif.
+    const txRef = result?.txRef || '';
+    const provider = String(result?.provider || gatewayType);
+    const chargeStatus = result?.chargeStatus || 'pending';
+
+    // Récupère la transaction persistée pour le format historique.
+    let savedTransaction: any = null;
+    if (result?.transactionId) {
+      try {
+        savedTransaction = await this.transactionService.findById(
+          String(result.transactionId),
+        );
+      } catch {
+        savedTransaction = null;
+      }
+    }
+
+    const base = savedTransaction
+      ? savedTransaction
+      : {
+          _id: result?.transactionId,
+          status: 'transaction_payin_pending',
+          estimation: String(data.estimation ?? ''),
+          transactionRef: txRef,
+          taxesAmount: '0',
+          paymentWithTaxes: String(data.estimation ?? ''),
+          invoiceTaxes: '0',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+
+    return this.buildDevDirectResponse(base, {
+      currency: data.currency,
+      paymentMethodCode: gatewayType === 'orange_cm' ? 'ORANGEMONEY' : 'MTN',
+      provider,
+      txRef,
+      chargeStatus,
+      payinMode: 'native_cm',
+      // Propage le repli hébergé exactement comme le chemin Flutterwave
+      // historique : quand la charge est refusée (pré-charge) et qu'un checkout
+      // hébergé est ouvert, le client API doit recevoir le lien de paiement sur
+      // lequel rediriger le payeur — pas seulement « pending ».
+      ...(result?.redirect_url
+        ? {
+            paymentLink: result.redirect_url,
+            redirect_url: result.redirect_url,
+          }
+        : {}),
+      ...(result?.fallback ? { fallback: result.fallback } : {}),
+      ...(result?.directCharge ? { directCharge: result.directCharge } : {}),
+    });
   }
 
   /** Bornes min/max de la méthode (0 = pas de borne), identiques à l'existant. */

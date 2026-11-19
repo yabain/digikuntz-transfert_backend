@@ -12,6 +12,7 @@ import { CryptService } from './crypt.service';
 import { BalanceModule } from 'src/balance/balance.module';
 import { PayoutModule } from 'src/payout/payout.module';
 import { PaymentMethodModule } from 'src/payment-method/payment-method.module';
+import { SystemModule } from 'src/system/system.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { PaymentMethodModule } from 'src/payment-method/payment-method.module';
     forwardRef(() => BalanceModule),
     forwardRef(() => PayoutModule),
     forwardRef(() => PaymentMethodModule),
+    SystemModule,
     MongooseModule.forFeature([{ name: 'Dev', schema: DevSchema }]),
   ],
   providers: [DevService, CryptService],

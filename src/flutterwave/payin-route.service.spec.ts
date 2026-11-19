@@ -34,6 +34,7 @@ interface NativeServiceSpy {
   getStatus: jest.Mock;
   newXReferenceId: jest.Mock;
   requestToPay: jest.Mock;
+  push: jest.Mock;
 }
 
 interface Harness {
@@ -99,6 +100,7 @@ function build(
     getStatus: jest.fn(),
     newXReferenceId: jest.fn(),
     requestToPay: jest.fn(),
+    push: jest.fn().mockResolvedValue(undefined),
   };
 
   const mtnCmService: NativeServiceSpy = {
@@ -111,6 +113,7 @@ function build(
       () => '11111111-1111-4111-8111-111111111111',
     ),
     requestToPay: jest.fn().mockResolvedValue(undefined),
+    push: jest.fn().mockResolvedValue(undefined),
   };
 
   const cryptService = {
@@ -452,6 +455,8 @@ describe('PayinRouteService — voie native Cameroun', () => {
           orderId: 'txNative-1',
         }),
       );
+      // Push USSD systématique après le débit, avec le payToken de la session.
+      expect(orangeCmService.push).toHaveBeenCalledWith('pay-token-1');
     });
 
     it('débite via MTN avec un xReferenceId UUID persisté avant requesttopay', async () => {

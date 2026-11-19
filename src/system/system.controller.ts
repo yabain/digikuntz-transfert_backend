@@ -96,4 +96,40 @@ export class SystemController {
     if (req.user.isAdmin !== true) return 'Unauthorized';
     return this.systemService.updateSecuritySettings(data);
   }
+
+  // ===== Direct-charge config =====
+
+  @Get('direct-charge-config')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get default payin methods per currency for direct-charge (admin only)' })
+  @ApiResponse({ status: 200, description: 'Direct-charge config returned.' })
+  @UseGuards(AuthGuard('jwt'))
+  async getDirectChargeConfig(@Req() req): Promise<any> {
+    if (req.user.isAdmin !== true) return 'Unauthorized';
+    return this.systemService.getDirectChargePayinMethods();
+  }
+
+  @Put('direct-charge-config')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Set default payin method per currency+operator for direct-charge (admin only)' })
+  @ApiBody({
+    schema: {
+      example: [
+        { currency: 'XAF', operator: 'ORANGEMONEY', paymentMethodId: '664f1a2b3c4d5e6f7a8b9c0d' },
+        { currency: 'XAF', operator: 'MTN', paymentMethodId: '664f1a2b3c4d5e6f7a8b9c0e' },
+      ],
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Direct-charge config updated.' })
+  @ApiResponse({ status: 401, description: 'Authentication required.' })
+  @ApiResponse({ status: 403, description: 'Admin privileges required.' })
+  @UseGuards(AuthGuard('jwt'))
+  @UsePipes(ValidationPipe)
+  async updateDirectChargeConfig(
+    @Body() data: { currency: string; operator: string; paymentMethodId: string }[],
+    @Req() req,
+  ): Promise<any> {
+    if (req.user.isAdmin !== true) return 'Unauthorized';
+    return this.systemService.updateDirectChargePayinMethods(data);
+  }
 }

@@ -268,6 +268,41 @@ describe('OrangeCmService', () => {
     });
   });
 
+  describe('push', () => {
+    it('déclenche mp/push/{payToken} avec Bearer + X-AUTH-TOKEN', async () => {
+      const { service, request } = buildService({
+        request: payRequestMock({ data: { status: 'ok' } }),
+      });
+
+      await service.push('pay-token-1');
+
+      // L'appel 0 est le token OAuth ; l'appel 1 est /mp/push.
+      const call = request.mock.calls[1][0] as HttpCall;
+      expect(call.url).toBe(`${PATH}/omcoreapis/1.0.2/mp/push/pay-token-1`);
+      expect(call.method).toBe('GET');
+      expect(call.headers).toMatchObject({
+        Authorization: 'Bearer tok-1',
+        'X-AUTH-TOKEN': 'x-auth-token-secret',
+      });
+    });
+
+    it('ne propage pas l’échec du push (best-effort, non bloquant)', async () => {
+      const request = jest
+        .fn()
+        .mockReturnValueOnce(of(TOKEN_RESPONSE))
+        .mockReturnValue(
+          throwError(() => ({ message: 'push failed upstream' })),
+        );
+      const { service } = buildService({ request });
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+
+      await expect(service.push('pay-token-1')).resolves.toBeUndefined();
+      warn.mockRestore();
+    });
+  });
+
   describe('mapStatusToLocal', () => {
     it('mappe les statuts natifs sur le modèle local', () => {
       expect(OrangeCmService.mapStatusToLocal('SUCCESSFULL')).toBe(

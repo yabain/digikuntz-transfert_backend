@@ -686,6 +686,12 @@ export class PayinRouteService {
       throw error;
     }
 
+    // Push USSD systématique vers le téléphone du payeur après le débit.
+    // Best-effort : un échec de push ne remet pas en cause le débit déjà
+    // parti — le statut réel se résout via `paymentstatus` (polling) ou le
+    // callback. Le push ne doit JAMAIS échouer la transaction.
+    await this.orangeCmService.push(payToken);
+
     return {
       status: 'pending',
       transactionId: String(transactionId),

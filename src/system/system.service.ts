@@ -115,6 +115,71 @@ export class SystemService {
     }
   }
 
+  // ===== Direct-charge par devise + opérateur =====
+
+  /**
+   * Retourne les méthodes de paiement par défaut du direct-charge, par
+   * (devise, opérateur). L'opérateur est dérivé du numéro du payeur (ex.
+   * ORANGEMONEY, MTN). Le consommateur charge ensuite la PaymentMethod pour
+   * connaître le `gatewayId.type` (flutterwave | orange_cm | mtn_cm).
+   */
+  async getDirectChargePayinMethods(): Promise<
+    { currency: string; operator: string; paymentMethodId: any }[]
+  > {
+    const sys = await this.systemModel.findOne().lean();
+    const rows = sys?.directChargePayinMethods ?? [];
+    return rows.map((r: any) => ({
+      currency: r.currency,
+      operator: r.operator ?? '',
+      paymentMethodId: r.paymentMethodId,
+    }));
+  }
+
+  /**
+   * Remplace la table (devise, opérateur) → méthode par défaut du direct-charge
+   * (le champ `directChargePayinMethods`). L'opérateur est normalisé en
+   * MAJUSCULES ; une seule entrée par paire (devise, opérateur) : la dernière
+   * l'emporte.
+   */
+  async updateDirectChargePayinMethods(
+    rows: { currency: string; operator: string; paymentMethodId: string }[],
+  ): Promise<{ currency: string; operator: string; paymentMethodId: string }[]> {
+    const normalized = (rows || [])
+      .map((r) => ({
+        currency: String(r.currency || '').trim().toUpperCase(),
+        operator: String(r.operator || '').trim().toUpperCase(),
+        paymentMethodId: String(r.paymentMethodId || ''),
+      }))
+      .filter(
+        (r) =>
+          r.operator &&
+          r.paymentMethodId &&
+          /^[A-Za-z0-9]{24}$/.test(r.paymentMethodId),
+      );
+
+    // Une seule entrée par paire (devise, opérateur) : la dernière l'emporte.
+    const byKey = new Map<string, { currency: string; operator: string; paymentMethodId: string }>();
+    for (const r of normalized) {
+      const key = `${r.currency}:${r.operator}`;
+      byKey.set(key, r);
+    }
+
+    const clean: { currency: string; operator: string; paymentMethodId: string }[] = [];
+    for (const r of byKey.values()) {
+      if (/^[A-Z]{3}$/.test(r.currency) && /^[A-Z0-9_]{2,24}$/.test(r.operator)) {
+        clean.push(r);
+      }
+    }
+
+    await this.systemModel.findOneAndUpdate(
+      {},
+      { $set: { directChargePayinMethods: clean } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+
+    return clean;
+  }
+
   // ===== Security settings =====
   private static readonly GOOGLE_CRYPT_KEY =
     process.env.CRYPT_KEY || 'digikuntz-google-client-id-key';

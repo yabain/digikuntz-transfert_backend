@@ -1,58 +1,181 @@
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
+import * as https from 'https';
+import * as tls from 'tls';
+import * as fs from 'fs';
 
 /**
  * Service natif « Orange Money Cameroun » (Orange CM).
  *
- * S'appuie sur l'API open gateway Orange Cameroon (cf. intégration
- * `ynkap-backend/financial-payment/strategies/orange-money`), adaptée au
- * pattern DigiKuntz (`src/mpesa/mpesa.service.ts` : credentials tolérantes
- * min/maj, `firstValueFrom`, token en cache avec expiration, secrets jamais
- * loggés).
+ * S'appuie sur l'API Orange Money Core (apistore Orange Cameroun), le même
+ * modèle que le backend `nestjs-om-backend` :
  *
- * Flux : OAuth `token` (Basic user:pass) → `mp/init` (obtention du `payToken`)
- * → `mp/pay` (débit) → `paymentstatus/{token}` (vérification).
+ *   - credentials OAuth2 : `ORANGE_CLIENT_ID` / `ORANGE_CLIENT_SECRET`
+ *     (Consumer Key / Consumer Secret apistore, envoyés en Basic auth) ;
+ *   - jeton statique `ORANGE_X_AUTH_TOKEN` (header X-AUTH-TOKEN) ;
+ *   - marchand : `ORANGE_CHANNEL_USER_MSISDN` + `ORANGE_PIN` ;
+ *   - endpoints SÉPARÉS : token sur `ORANGE_TOKEN_URL`
+ *     (défaut https://apistore.orange.cm/oauth2/token) et API sur
+ *     `ORANGE_BASE_URL` (défaut https://apistore-gateway.orange.cm) +
+ *     `ORANGE_API_VERSION` (défaut 1.0.2) — les deux domaines sont distincts,
+ *     un `path` unique ne suffit pas ;
+ *   - TLS : `apistore.orange.cm` ne renvoie pas le certificat intermédiaire
+ *     DigiCert (UNABLE_TO_VERIFY_LEAF_SIGNATURE sous Node). On complète la
+ *     liste des racines avec `ORANGE_CA_CERT` (contenu PEM) ou
+ *     `ORANGE_CA_CERT_PATH` (fichier), SANS JAMAIS désactiver la vérification.
  *
- * Toutes les clés sensibles (PIN, mot de passe, X-AUTH-TOKEN) restent en
- * attributs privés et ne sont jamais loggées.
+ * Flux : OAuth `token` (Basic client_id:client_secret) → `mp/init` (payToken)
+ * → `mp/pay` (débit) → `mp/push/{payToken}` (push USSD systématique) →
+ * `paymentstatus/{payToken}` (vérification). Le push est déclenché
+ * systématiquement après chaque débit, en best-effort (un échec de push ne
+ * fait pas échouer le paiement).
+ *
+ * Les variantes historiques digiKUNTZ restent acceptées en secours
+ * (`username`/`password` ≡ client_id/client_secret, `path` unique →
+ * tokenUrl `${path}/token` + baseUrl `${path}`) pour ne pas casser les
+ * gateways déjà provisionnés.
+ *
+ * Toutes les clés sensibles (PIN, secret, X-AUTH-TOKEN) restent en attributs
+ * privés et ne sont jamais loggées.
  */
 @Injectable()
 export class OrangeCmService {
   private readonly logger = new Logger(OrangeCmService.name);
   private cachedToken: { value: string; expiresAt: number } | null = null;
 
-  private _path = '';
-  private _username = '';
-  private _password = '';
+  private _clientId = '';
+  private _clientSecret = '';
   private _xAuthToken = '';
   private _channelUserMsisdn = '';
   private _pin = '';
-  private _merchantKey = '';
+  private _tokenUrl = '';
+  private _apiBase = ''; // `${baseUrl}/omcoreapis/{version}`
+  private _notifUrl = '';
+  private _timeoutMs = 20_000;
+  private _agent?: https.Agent;
 
   constructor(private readonly http: HttpService) {}
 
-  /** Les variantes minuscules et MAJUSCULES sont acceptées (pattern Mpesa). */
+  /** Variantes min/maj acceptées ; le modèle « minibackend » (ORANGE_*) prime. */
   setCredentials(creds: Record<string, any>): void {
     const pick = (lower: string, upper: string) =>
       creds[lower] ?? creds[upper] ?? undefined;
-    const set = (v: any, target: (value: string) => void) => {
-      if (typeof v === 'string' && v.trim()) target(v.trim());
+    const set = (v: any, target: (value: string) => void, trim = true) => {
+      if (typeof v === 'string' && v.trim()) target(trim ? v.trim() : v);
     };
-    set(pick('path', 'OM_API_PATH'), (v) => (this._path = v));
-    set(pick('username', 'OM_API_USERNAME'), (v) => (this._username = v));
-    set(pick('password', 'OM_API_PASSWORD'), (v) => (this._password = v));
-    set(pick('xAuthToken', 'OM_API_X_AUTH_TOKEN'), (v) => (this._xAuthToken = v));
-    set(pick('channelUserMsisdn', 'OM_API_CHANNELUSERMSISDN'), (v) => (this._channelUserMsisdn = v));
-    set(pick('pin', 'OM_API_PIN'), (v) => (this._pin = v));
-    set(pick('merchantKey', 'OM_API_MERCHANT_KEY'), (v) => (this._merchantKey = v));
+
+    // Credentials OAuth2 — modèle minibackend prioritaire, secours historique.
+    set(pick('clientId', 'ORANGE_CLIENT_ID'), (v) => (this._clientId = v));
+    set(
+      pick('clientSecret', 'ORANGE_CLIENT_SECRET'),
+      (v) => (this._clientSecret = v),
+    );
+    // Secours : ancien modèle digiKUNTZ (username/password ≡ client_id/secret).
+    set(pick('username', 'OM_API_USERNAME'), (v) => (this._clientId ||= v));
+    set(pick('password', 'OM_API_PASSWORD'), (v) => (this._clientSecret ||= v));
+
+    set(
+      pick('xAuthToken', 'ORANGE_X_AUTH_TOKEN'),
+      (v) => (this._xAuthToken = v),
+    );
+    set(
+      pick('xAuthToken', 'OM_API_X_AUTH_TOKEN'),
+      (v) => (this._xAuthToken ||= v),
+    );
+    set(
+      pick('channelUserMsisdn', 'ORANGE_CHANNEL_USER_MSISDN'),
+      (v) => (this._channelUserMsisdn = v),
+    );
+    set(
+      pick('channelUserMsisdn', 'OM_API_CHANNELUSERMSISDN'),
+      (v) => (this._channelUserMsisdn ||= v),
+    );
+    set(pick('pin', 'ORANGE_PIN'), (v) => (this._pin = v));
+    set(pick('pin', 'OM_API_PIN'), (v) => (this._pin ||= v));
+
+    // Endpoints — modèle minibackend prioritaire (domain token ≠ domain API).
+    const explicitTokenUrl = pick('tokenUrl', 'ORANGE_TOKEN_URL');
+    const explicitBaseUrl = pick('baseUrl', 'ORANGE_BASE_URL');
+    const explicitVersion = pick('apiVersion', 'ORANGE_API_VERSION');
+    const legacyPath = pick('path', 'OM_API_PATH');
+
+    this._tokenUrl =
+      (typeof explicitTokenUrl === 'string' && explicitTokenUrl.trim()
+        ? explicitTokenUrl.trim()
+        : '') ||
+      (legacyPath ? `${legacyPath}/token` : '') ||
+      'https://apistore.orange.cm/oauth2/token';
+
+    const baseUrl =
+      (typeof explicitBaseUrl === 'string' && explicitBaseUrl.trim()
+        ? explicitBaseUrl.trim()
+        : '') ||
+      legacyPath ||
+      '' ||
+      'https://apistore-gateway.orange.cm';
+    const apiVersion =
+      (typeof explicitVersion === 'string' && explicitVersion.trim()
+        ? explicitVersion.trim()
+        : '') || '1.0.2';
+    this._apiBase = `${baseUrl.replace(/\/+$/, '')}/omcoreapis/${apiVersion}`;
+
+    set(pick('notifUrl', 'ORANGE_NOTIF_URL'), (v) => (this._notifUrl = v));
+
+    const timeout = pick('timeoutMs', 'ORANGE_TIMEOUT_MS');
+    const parsedTimeout = Number(timeout);
+    this._timeoutMs =
+      Number.isFinite(parsedTimeout) && parsedTimeout > 0
+        ? parsedTimeout
+        : 20_000;
+
+    // Bundle CA TLS (jamais de désactivation de la vérification).
+    this._agent = this.buildTlsAgent(creds);
+  }
+
+  /**
+   * Construit un agent TLS avec le certificat intermédiaire DigiCert ajouté
+   * aux racines par défaut (la chaîne d'`apistore.orange.cm` est incomplète).
+   * Sans CA fourni, `undefined` → TLS standard de Node, vérification active.
+   */
+  private buildTlsAgent(creds: Record<string, any>): https.Agent | undefined {
+    const pem =
+      creds.caCert ??
+      creds.ORANGE_CA_CERT ??
+      creds.ORANGE_CA_CERT_PEM ??
+      undefined;
+    const path = creds.caCertPath ?? creds.ORANGE_CA_CERT_PATH ?? undefined;
+
+    let caContents = '';
+    if (typeof pem === 'string' && pem.trim()) {
+      caContents = pem.trim();
+    } else if (typeof path === 'string' && path.trim()) {
+      try {
+        caContents = fs.readFileSync(path.trim(), 'utf8');
+      } catch {
+        this.logger.warn(
+          `Orange CM: could not read CA cert file "${path}" — falling back to Node default roots (TLS still verified).`,
+        );
+      }
+    }
+
+    if (!caContents) return undefined;
+    try {
+      return new https.Agent({
+        keepAlive: true,
+        ca: [...tls.rootCertificates, caContents],
+      });
+    } catch {
+      return undefined;
+    }
   }
 
   private ensureCoreConfig(): void {
     if (
-      !this._path ||
-      !this._username ||
-      !this._password ||
+      !this._tokenUrl ||
+      !this._apiBase ||
+      !this._clientId ||
+      !this._clientSecret ||
       !this._xAuthToken ||
       !this._channelUserMsisdn ||
       !this._pin
@@ -60,7 +183,7 @@ export class OrangeCmService {
       throw new HttpException(
         {
           message:
-            'Missing Orange CM config. Required: OM_API_PATH, OM_API_USERNAME, OM_API_PASSWORD, OM_API_X_AUTH_TOKEN, OM_API_CHANNELUSERMSISDN, OM_API_PIN',
+            'Missing Orange CM config. Required: ORANGE_CLIENT_ID, ORANGE_CLIENT_SECRET, ORANGE_X_AUTH_TOKEN, ORANGE_CHANNEL_USER_MSISDN, ORANGE_PIN',
         },
         HttpStatus.SERVICE_UNAVAILABLE,
       );
@@ -76,22 +199,22 @@ export class OrangeCmService {
     }
 
     const basicAuth = Buffer.from(
-      `${this._username}:${this._password}`,
+      `${this._clientId}:${this._clientSecret}`,
     ).toString('base64');
-    const url = `${this._path}/token`;
 
     let res;
     try {
       res = await firstValueFrom(
         this.http.request({
-          url,
+          url: this._tokenUrl,
           method: 'POST',
           headers: {
             Authorization: `Basic ${basicAuth}`,
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           data: 'grant_type=client_credentials',
-          timeout: 20_000,
+          timeout: this._timeoutMs,
+          ...(this._agent ? { httpsAgent: this._agent } : {}),
         }),
       );
     } catch (error: any) {
@@ -125,16 +248,25 @@ export class OrangeCmService {
     };
   }
 
+  private requestOptions(config: Record<string, any>): Record<string, any> {
+    return {
+      ...config,
+      timeout: this._timeoutMs,
+      ...(this._agent ? { httpsAgent: this._agent } : {}),
+    };
+  }
+
   /** `mp/init` → fournit le `payToken` de la session de paiement. */
   async initPay(auth: string): Promise<{ payToken: string }> {
     try {
       const res = await firstValueFrom(
-        this.http.request({
-          url: `${this._path}/omcoreapis/1.0.2/mp/init`,
-          method: 'POST',
-          headers: this.omHeaders(auth),
-          timeout: 20_000,
-        }),
+        this.http.request(
+          this.requestOptions({
+            url: `${this._apiBase}/mp/init`,
+            method: 'POST',
+            headers: this.omHeaders(auth),
+          }),
+        ),
       );
       const payToken = res?.data?.data?.payToken;
       if (!payToken) {
@@ -171,22 +303,23 @@ export class OrangeCmService {
   }): Promise<void> {
     try {
       await firstValueFrom(
-        this.http.request({
-          url: `${this._path}/omcoreapis/1.0.2/mp/pay`,
-          method: 'POST',
-          headers: this.omHeaders(await this.getAccessToken()),
-          data: {
-            notifUrl: input.notifUrl,
-            channelUserMsisdn: this._channelUserMsisdn,
-            amount: String(input.amount),
-            subscriberMsisdn: input.subscriberMsisdn,
-            pin: this._pin,
-            orderId: input.orderId,
-            description: input.description,
-            payToken: input.payToken,
-          },
-          timeout: 25_000,
-        }),
+        this.http.request(
+          this.requestOptions({
+            url: `${this._apiBase}/mp/pay`,
+            method: 'POST',
+            headers: this.omHeaders(await this.getAccessToken()),
+            data: {
+              notifUrl: input.notifUrl || this._notifUrl || undefined,
+              channelUserMsisdn: this._channelUserMsisdn,
+              amount: String(input.amount),
+              subscriberMsisdn: input.subscriberMsisdn,
+              pin: this._pin,
+              orderId: input.orderId,
+              description: input.description,
+              payToken: input.payToken,
+            },
+          }),
+        ),
       );
     } catch (error: any) {
       const data = error?.response?.data;
@@ -198,8 +331,9 @@ export class OrangeCmService {
       ) {
         throw new HttpException(
           {
-            message:
-              String(data?.data?.message || 'Orange CM payment failed').slice(0, 300),
+            message: String(
+              data?.data?.message || 'Orange CM payment failed',
+            ).slice(0, 300),
             details: data,
           },
           HttpStatus.BAD_REQUEST,
@@ -217,7 +351,32 @@ export class OrangeCmService {
     }
   }
 
-  /** Statut réel d'un paiement Orange via `paymentstatus/{token}`. */
+  /**
+   * `mp/push/{payToken}` — notifie le téléphone du payeur (push USSD).
+   * Appel systématique après chaque `/pay` (le débiter doit être notifié). Ses
+   * échecs sont best-effort : ils ne font pas échouer le paiement — le statut
+   * réel se résout via `paymentstatus` (polling) ou le callback.
+   */
+  async push(payToken: string): Promise<void> {
+    try {
+      await firstValueFrom(
+        this.http.request(
+          this.requestOptions({
+            url: `${this._apiBase}/mp/push/${encodeURIComponent(payToken)}`,
+            method: 'GET',
+            headers: this.omHeaders(await this.getAccessToken()),
+          }),
+        ),
+      );
+    } catch (error: any) {
+      this.logger.warn(
+        'Orange CM mp/push failed',
+        error?.response?.data || error?.message || error,
+      );
+    }
+  }
+
+  /** Statut réel d'un paiement Orange via `paymentstatus/{payToken}`. */
   async getStatus(payToken: string): Promise<{
     status: string;
     reason?: { code?: string; message?: string };
@@ -225,12 +384,13 @@ export class OrangeCmService {
   }> {
     try {
       const res = await firstValueFrom(
-        this.http.request({
-          url: `${this._path}/omcoreapis/1.0.2/mp/paymentstatus/${encodeURIComponent(payToken)}`,
-          method: 'GET',
-          headers: this.omHeaders(await this.getAccessToken()),
-          timeout: 20_000,
-        }),
+        this.http.request(
+          this.requestOptions({
+            url: `${this._apiBase}/mp/paymentstatus/${encodeURIComponent(payToken)}`,
+            method: 'GET',
+            headers: this.omHeaders(await this.getAccessToken()),
+          }),
+        ),
       );
       // Parsing tolérant : {data:{data:…}} | {data:…} | plat.
       const payload = res?.data ?? {};
