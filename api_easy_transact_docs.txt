@@ -1,0 +1,437 @@
+EASYTRANSACT PARTNER API Documentation d’intégration — synthèse en texte
+brut Source officielle :
+https://docs.easy-transact.net/docs/introduction Date de consultation :
+18 décembre 2026
+
+IMPORTANT Ce fichier est une synthèse structurée des pages d’intégration
+accessibles dans la documentation officielle. Il reprend les
+informations nécessaires à l’intégration, mais ne constitue pas une
+copie verbatim de l’intégralité du site. Consultez les liens sources
+pour les éventuelles mises à jour.
+
+============================================================ 1.
+INTRODUCTION ET ENVIRONNEMENT
+============================================================
+
+L’API partenaire EasyTransact permet : - d’initier des transactions ; -
+de consulter leur statut ; - de recevoir des notifications de changement
+de statut par webhook.
+
+URL de production : https://api.easy-transact.net
+
+Utilisez les identifiants API correspondant à l’environnement et au
+compte partenaire.
+
+Documentation : https://docs.easy-transact.net/docs/introduction
+
+============================================================ 2.
+AUTHENTIFICATION
+============================================================
+
+Les requêtes doivent transmettre une clé API dans l’un des en-têtes
+suivants :
+
+X-API-KEY:
+
+ou
+
+Authorization: Bearer
+
+Les clés de production utilisent le préfixe : sk_live_…
+
+Signature HMAC facultative : Pour renforcer la sécurité, les requêtes
+peuvent être signées en HMAC-SHA256. Les en-têtes supplémentaires sont :
+
+X-Signature: X-Timestamp:
+
+La chaîne à signer est la concaténation du corps brut de la requête et
+du timestamp : payload + timestamp
+
+La signature est calculée avec le secret API (api_secret). Un timestamp
+datant de plus de 5 minutes (300 secondes) entraîne le rejet de la
+requête.
+
+Exemple d’initiation :
+
+curl -X POST
+https://api.easy-transact.net/api/v1/partner/transactions/initiate
+-H “X-API-KEY: sk_live_votre_cle”
+-H “Content-Type: application/json”
+-d ‘{ “amount”: “1000”, “currency_code”: “XAF”, “service_code”:
+“CASH_IN”, “country_code”: “CM”, “sender_number”: “237691224472”,
+“vendor_reference”: “ORDER-123” }’
+
+Documentation : https://docs.easy-transact.net/docs/authentication
+
+============================================================ 3. INITIER
+UNE TRANSACTION
+============================================================
+
+Méthode et endpoint : POST /api/v1/partner/transactions/initiate
+
+URL complète :
+https://api.easy-transact.net/api/v1/partner/transactions/initiate
+
+Le service est déterminé notamment par le champ service_code.
+
+Champs requis : - amount : montant numérique strictement supérieur à
+zéro. - service_code : code du service, par exemple SEND_MONEY,
+CASH_OUT ou CASH_IN. - country_code : code du pays concerné, par
+exemple CM. - currency_code : devise, par exemple XAF. -
+vendor_reference : référence interne unique. Elle sert de clé
+d’idempotence.
+
+Champs requis selon l’opération : - receiver_number : obligatoire pour
+un décaissement/payout. - sender_number : obligatoire pour une
+collecte/dépôt.
+
+Champ facultatif : - network_code : code du réseau télécom. Le réseau
+peut être détecté automatiquement à partir du numéro si ce champ est
+omis.
+
+Classification documentée des services : - Les codes contenant CASH_OUT,
+DISBURS, PAYOUT, WITHDRAWAL ou SEND_MONEY sont traités comme des
+décaissements. - Les codes contenant CASH_IN, COLLECT ou DEPOSIT sont
+traités comme des collectes.
+
+Idempotence : Chaque transaction doit avoir un vendor_reference unique.
+Une nouvelle requête utilisant une référence déjà employée est rejetée
+afin d’éviter la création d’une transaction en double.
+
+Exemple de collecte :
+
+{ “amount”: “1500.00”, “service_code”: “CASH_IN_CM”, “country_code”:
+“CM”, “currency_code”: “XAF”, “sender_number”: “237612345678”, "receiver_number": "237612345678"
+“vendor_reference”: “TX-998877” }
+
+Exemple de réponse :
+
+{ “status”: “INITIATED”, “vendor_reference”: “TX-998877”,
+“is_fees_inclusive”: true }
+
+Cycle de vie des statuts : - INITIATED : transaction créée, pas encore
+transmise au fournisseur. - PENDING : envoyée au fournisseur, en attente
+de confirmation. - PROCESSING : prise en charge par le fournisseur et en
+cours. - SUCCESS : transaction confirmée comme réussie. - FAILED : échec
+retourné par le fournisseur ou erreur interne. - TIMEOUT : aucune
+réponse reçue dans le délai autorisé. - REVERSED : transaction annulée
+après avoir été déclarée réussie. - REFUNDED : remboursement effectué. -
+EXPIRED : lien de paiement ou transaction en file d’attente expiré.
+
+Documentation :
+https://docs.easy-transact.net/docs/payments/initiate-transaction
+
+============================================================ 4.
+DÉCAISSEMENT VERS UN AUTRE PAYS
+============================================================
+
+Le mode portefeuille unique permet d’utiliser un même solde EasyTransact
+pour effectuer des décaissements vers les pays activés sur le compte.
+
+Aucun nouvel endpoint n’est nécessaire : utiliser l’endpoint standard
+d’initiation et renseigner country_code avec le pays de destination.
+
+Pays CEMAC mentionnés : CM : Cameroun GA : Gabon TD : Tchad CG :
+République du Congo CF : République centrafricaine GQ : Guinée
+équatoriale
+
+Ces pays utilisent le XAF. Seuls les pays et réseaux activés sur le
+compte sont utilisables. Le mode portefeuille unique doit être activé
+par EasyTransact.
+
+Pour un payout : - service_code : service de décaissement correspondant
+au pays, par exemple CASH_OUT_CG. - country_code : pays du
+bénéficiaire. - currency_code : XAF. - amount : montant que le
+bénéficiaire doit recevoir. - receiver_number : numéro Mobile Money
+local du bénéficiaire. - vendor_reference : référence unique. -
+network_code : facultatif, détecté automatiquement si omis.
+
+Le numéro du bénéficiaire doit être au format local du pays de
+destination, sans préfixe international, conformément à la
+documentation.
+
+Exemple :
+
+POST /api/v1/partner/transactions/initiate
+
+{ “service_code”: “CASH_OUT”, “country_code”: “CM”, “currency_code”:
+“XAF”, “amount”: “10000”, “sender_number”: “612345678”, “receiver_number”: “612345678”,
+“vendor_reference”: “PAYOUT-2026-000123” }
+
+Dans l’exemple documentaire, avec des frais de 300 XAF, le portefeuille
+est débité de 10 300 XAF et le bénéficiaire reçoit 10 000 XAF. Les frais
+exacts dépendent de la configuration du compte et doivent être confirmés
+auprès du gestionnaire de compte.
+
+Si le payout échoue ou expire, le montant débité (montant et frais) est
+automatiquement recrédité selon la documentation.
+
+Les collectes réalisées dans un pays activé alimentent également le
+portefeuille unique. Elles doivent être dans la devise du portefeuille
+(XAF) ; une autre devise peut provoquer CURRENCY_MISMATCH.
+
+Erreurs spécifiques possibles : - PARTNER_SERVICE_NOT_SUPPORTED : pays
+ou réseau non activé. - INVALID_PHONE_NUMBER_FOR_COUNTRY : numéro
+invalide pour le pays. - AMOUNT_OUTSIDE_PARTNER_LIMITS : montant hors
+limites. - DUPLICATE_ORDER_REFERENCE : référence déjà utilisée.
+
+Pour les comptes migrés vers le portefeuille unique, l’ancien endpoint
+/transactions/send-money est retiré (410 Gone) et doit être remplacé par
+/transactions/initiate avec le pays de destination.
+
+Documentation :
+https://docs.easy-transact.net/docs/payments/cross-country-payouts
+
+============================================================ 5. GÉNÉRER
+UN LIEN DE PAIEMENT
+============================================================
+
+Endpoint : POST /api/v1/partner/transactions/checkout-link
+
+Permet de créer une page de paiement hébergée. Le client ouvre le lien,
+saisit son numéro de téléphone et effectue le paiement.
+
+Champs obligatoires : - vendor_reference : référence unique de la
+session de paiement. - description : description affichée au client. -
+service_code : CASH_IN pour une collecte ou CASH_OUT pour un
+décaissement.
+
+Champs facultatifs : - amount : montant fixe. Si omis ou null, le lien
+accepte un montant libre saisi par le client. - currency_code : devise,
+XAF par défaut. - success_url : URL de redirection après réussite. -
+cancel_url : URL de redirection en cas d’annulation ou d’échec. -
+expires_at : date/heure d’expiration au format ISO 8601. Sans valeur, le
+lien reste actif indéfiniment.
+
+Exemple :
+
+{ “vendor_reference”: “ORDER-12345”, “description”: “Paiement de
+services premium”, “amount”: “5000.00”, “currency_code”: “XAF”,
+“service_code”: “CASH_IN”, “success_url”:
+“https://votre-site.com/checkout/success”, “cancel_url”:
+“https://votre-site.com/checkout/cancel” }
+
+La réponse contient notamment un identifiant id, le montant, la devise,
+le service, la référence, le statut et les URL de redirection. Le
+frontend doit construire l’URL de checkout en ajoutant l’identifiant
+retourné à l’URL de base fournie dans le tableau de bord partenaire ou
+configurée pour le frontend. Ne pas inventer cette URL de base : la
+récupérer dans le dashboard ou auprès d’EasyTransact.
+
+Documentation :
+https://docs.easy-transact.net/docs/payments/payment-links
+
+============================================================ 6.
+CONSULTER LE STATUT D’UNE TRANSACTION
+============================================================
+
+Endpoint : GET /api/v1/partner/transactions/status?vendor_reference=
+
+Exemple :
+
+curl -X GET
+“https://api.easy-transact.net/api/v1/partner/transactions/status?vendor_reference=TX-998877”
+-H “X-API-KEY: sk_live_votre_cle”
+
+La référence attendue est vendor_reference.
+
+Limite de requêtes : - Consultation de statut : 60 requêtes par minute
+et par utilisateur. - Au-delà : réponse HTTP 429 Too Many Requests.
+
+La documentation recommande de privilégier les webhooks plutôt que
+d’effectuer un polling trop fréquent.
+
+Actualisation forcée : POST /api/v1/partner/transactions/status-refresh
+
+Corps :
+
+{ “vendor_reference”: “TX-998877” }
+
+Cette route est un mécanisme de secours lorsqu’une transaction reste
+longtemps en PENDING ou PROCESSING et qu’une vérification auprès du
+fournisseur est nécessaire. Limite : 5 requêtes par minute et par
+utilisateur.
+
+La réponse de statut peut contenir notamment : - id ; - order_number ; -
+vendor_reference ; - amount ; - fees ; - total_amount ; - currency_code
+; - country_code ; - transaction_type ; - status ; - date, created_at et
+completed_at ; - sender_number et receiver_number ; - sender_name et
+receiver_name ; - country_from et country_to ; - service et service_code
+; - method ; - is_fees_inclusive ; - operator_id ; -
+provider_transaction_id ; - failure_reason.
+
+Documentation :
+https://docs.easy-transact.net/docs/payments/check-status
+
+============================================================ 7. WEBHOOKS
+/ CALLBACKS ============================================================
+
+Les webhooks permettent de recevoir les changements de statut en temps
+réel. Un callback est envoyé lorsque la transaction atteint un statut
+final : SUCCESS, FAILED, TIMEOUT ou REVERSED.
+
+Le corps POST peut contenir :
+
+{ “status”: “SUCCESS”, “order_number”: “COMP-20260703-A1B2C3D4”,
+“vendor_reference”: “TX-998877”, “amount”: “1500.00”, “currency”: “XAF”,
+“completed_at”: “2026-07-03T10:01:05+00:00”, “provider_status”:
+“SUCCESS”, “failure_reason”: null }
+
+Vérification de signature : Les en-têtes transmis comprennent : -
+X-Signature ou X-Facilitator-Signature : signature HMAC-SHA256. -
+X-Timestamp : timestamp Unix de l’envoi.
+
+Étapes de validation : 1. Lire X-Signature et X-Timestamp. 2. Récupérer
+le corps JSON brut de la requête, sans le re-sérialiser. 3. Construire
+la chaîne payload + timestamp. 4. Calculer le HMAC-SHA256 avec le
+Webhook Secret (ou, en solution de repli, le secret API actif). 5.
+Comparer la signature calculée à celle reçue avec une comparaison
+sécurisée en temps constant.
+
+Exemple Python publié dans la documentation :
+
+import hmac import hashlib
+
+def verify_easytransact_webhook(payload_body_str, timestamp, signature,
+secret_key): signature_payload = f”{payload_body_str}{timestamp}”
+computed_signature = hmac.new( secret_key.encode(‘utf-8’),
+signature_payload.encode(‘utf-8’), hashlib.sha256 ).hexdigest() return
+hmac.compare_digest(computed_signature, signature)
+
+Bonnes pratiques d’intégration : - Vérifier systématiquement la
+signature avant de faire confiance au callback. - Utiliser
+vendor_reference pour retrouver la transaction interne. - Traiter les
+callbacks de manière idempotente : un même événement ne doit pas
+provoquer deux crédits ou deux traitements métier. - Enregistrer le
+statut et les données utiles du callback. - Prévoir une consultation de
+statut en secours en cas de callback manquant.
+
+Documentation :
+https://docs.easy-transact.net/docs/webhooks/handling-callbacks
+
+============================================================ 8. FORMAT
+DES ERREURS ============================================================
+
+Les réponses d’erreur utilisent des codes HTTP standards et un format
+JSON. Les erreurs générales contiennent : - detail : message lisible ; -
+code : code machine stable.
+
+Exemple :
+
+{ “detail”: “Human-readable error message”, “code”:
+“MACHINE_READABLE_ERROR_CODE” }
+
+Les erreurs de validation peuvent être structurées par champ. Le champ
+code est toujours présent ; il peut être null pour certaines erreurs de
+champ non encore associées à un code.
+
+Principaux codes documentés :
+
+Montants : - INVALID_AMOUNT_VALUE : montant non numérique ou format
+incorrect. - AMOUNT_MUST_BE_GREATER_THAN_ZERO : montant nul ou
+négatif. - AMOUNT_OUTSIDE_PARTNER_LIMITS : montant hors limites du
+service.
+
+Types de transaction : - INVALID_TRANSACTION_TYPE : type non accepté. -
+MISSING_TRANSACTION_TYPE : type absent et non déductible de la
+configuration.
+
+Numéros : - RECEIVER_NUMBER_REQUIRED : numéro du bénéficiaire
+obligatoire. - SENDER_NUMBER_REQUIRED : numéro de l’expéditeur
+obligatoire. - INVALID_PHONE_NUMBER_FOR_COUNTRY : numéro invalide pour
+le pays.
+
+Pays, réseau, service et devise : - UNSUPPORTED_COUNTRY : pays non pris
+en charge. - UNSUPPORTED_RECIPIENT_COUNTRY : pays du destinataire non
+pris en charge. - COUNTRY_NOT_FOUND : code pays non reconnu. -
+NETWORK_NOT_FOUND : réseau inconnu pour le pays. - SERVICE_NOT_FOUND :
+service indisponible pour la combinaison pays/réseau. -
+CURRENCY_MISMATCH : devise incompatible avec le service. -
+INVALID_CURRENCY_CODE : devise non reconnue.
+
+Compte et autorisation : - INVALID_OR_INACTIVE_PARTNER : compte inactif
+ou clé API invalide. - PARTNER_SERVICE_NOT_SUPPORTED : service non
+autorisé sur le compte. - IP_NOT_AUTHORIZED : adresse IP absente de la
+liste blanche. - DUPLICATE_ORDER_REFERENCE : référence déjà utilisée.
+
+Transferts P2P : - CANNOT_SEND_TO_SELF : expéditeur et destinataire
+identiques. - RECIPIENT_HANDLE_NOT_FOUND : destinataire introuvable. -
+RECIPIENT_NO_VALID_WALLETS : aucun portefeuille actif pour recevoir les
+fonds.
+
+Solde : - INSUFFICIENT_WALLET_BALANCE : solde du portefeuille
+insuffisant. - INSUFFICIENT_FUNDS : fonds insuffisants.
+
+Portefeuilles : - SOURCE_WALLET_NOT_FOUND : portefeuille source
+introuvable. - WALLET_NOT_OWNED : portefeuille n’appartenant pas au
+compte.
+
+Risque : - TRANSACTION_REJECTED_BY_RISK : transaction refusée par les
+contrôles de risque.
+
+Autre : - UNKNOWN_ERROR : erreur inattendue ; consulter detail et
+contacter le support si nécessaire.
+
+Codes HTTP mentionnés : - 401 Unauthorized : clé absente/invalide ou
+échec de vérification HMAC. - 403 : compte ou adresse IP non autorisé. -
+404 : ressource ou destinataire introuvable selon le cas. - 429 Too Many
+Requests : limite dépassée. Une IP peut également être bloquée pendant 5
+minutes après 5 échecs d’authentification.
+
+Documentation : https://docs.easy-transact.net/docs/payments/errors
+
+============================================================ 9.
+RECOMMANDATIONS POUR UNE INTÉGRATION BACKEND
+============================================================
+
+Pour une application backend (par exemple NestJS) :
+
+1.  Stocker la clé API et les secrets dans des variables
+    d’environnement, jamais dans le frontend ni dans le dépôt Git.
+2.  Centraliser les appels EasyTransact dans un service backend dédié.
+3.  Générer une vendor_reference unique pour chaque opération métier et
+    la conserver en base de données.
+4.  Enregistrer la transaction localement avant ou au moment de l’appel
+    externe, avec un état initial explicite.
+5.  Ne jamais considérer une transaction comme réussie uniquement parce
+    que la requête d’initiation a été acceptée : attendre le statut
+    final.
+6.  Utiliser les webhooks comme mécanisme principal de mise à jour.
+7.  Vérifier la signature du webhook sur le corps brut de la requête.
+8.  Rendre le traitement du webhook idempotent pour empêcher les doubles
+    crédits.
+9.  Utiliser l’endpoint de statut en secours, en respectant les limites
+    de débit.
+10. Journaliser les références, statuts et codes d’erreur sans exposer
+    les clés ou secrets.
+11. Gérer séparément montant, frais et montant total débité.
+12. Prévoir les statuts non terminaux (INITIATED, PENDING, PROCESSING)
+    et terminaux (SUCCESS, FAILED, TIMEOUT, REVERSED, ainsi que les
+    autres statuts décrits par l’API).
+
+============================================================ 10. PAGES
+OFFICIELLES CONSULTÉES
+============================================================
+
+Introduction : https://docs.easy-transact.net/docs/introduction
+
+Authentification : https://docs.easy-transact.net/docs/authentication
+
+Initier une transaction :
+https://docs.easy-transact.net/docs/payments/initiate-transaction
+
+Décaissement transfrontalier :
+https://docs.easy-transact.net/docs/payments/cross-country-payouts
+
+Liens de paiement :
+https://docs.easy-transact.net/docs/payments/payment-links
+
+Vérifier le statut :
+https://docs.easy-transact.net/docs/payments/check-status
+
+Erreurs : https://docs.easy-transact.net/docs/payments/errors
+
+Webhooks :
+https://docs.easy-transact.net/docs/webhooks/handling-callbacks
+
+FIN DU DOCUMENT
