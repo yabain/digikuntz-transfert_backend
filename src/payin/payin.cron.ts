@@ -9,9 +9,13 @@ import { DistributedLockService } from 'src/distributed-lock/distributed-lock.se
 import {
   getDirectChargeCloseMinutes,
 } from 'src/flutterwave/direct-charge.config';
-import { getNativeCmCloseMinutes } from 'src/payment/native-payin.config';
+import {
+  getEasyTransactCloseMinutes,
+  getNativeCmCloseMinutes,
+} from 'src/payment/native-payin.config';
 import { OrangeCmService } from 'src/orange-cm/orange-cm.service';
 import { MtnCmService } from 'src/mtn-cm/mtn-cm.service';
+import { EasyTransactPayinService } from 'src/easy-transact/easy-transact-payin.service';
 import { CryptService } from 'src/dev/crypt.service';
 import { Gateway } from 'src/gateway/gateway.schema';
 import { PayinProvider, PayinStatus } from './payin.schema';
@@ -31,6 +35,12 @@ const DIRECT_CHARGE_BUDGET_MS = 18_000;
  */
 const NATIVE_CM_BUDGET_MS = 18_000;
 
+/**
+ * Wall-clock budget for one EasyTransact reconciliation pass. Must stay
+ * comfortably below the 25 s lock TTL so ticks never overlap.
+ */
+const EASY_TRANSACT_BUDGET_MS = 18_000;
+
 @Injectable()
 export class PayinCron {
   private PAYIN_CLOSE_MINUTES: number = 480; // 480 Minutes (8hours)
@@ -46,6 +56,7 @@ export class PayinCron {
     private readonly cryptService: CryptService,
     @InjectModel(Gateway.name)
     private readonly gatewayModel: mongoose.Model<Gateway>,
+    private readonly easyTransactPayinService: EasyTransactPayinService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_SECONDS)
@@ -164,6 +175,52 @@ export class PayinCron {
         }
       }
     });
+  }
+
+  /**
+   * Réconciliation des payins EasyTransact restés `pending`.
+   *
+   * Filet de sécurité derrière le webhook signé et le polling rapide du module
+   * DEV : interroge l'API de statut (`vendor_reference` = `txRef`), mappe le
+   * statut et écrit le terminal avec la garde `status: PENDING`. Le crédit passe
+   * toujours par `FlutterwaveService.processSuccessfulPayin` (idempotent).
+   * Au-delà de `EASY_TRANSACT_CLOSE_MINUTES`, un payin toujours pending est
+   * clôturé en `cancelled` et la transaction en `PAYINCLOSED`.
+   */
+  @Cron(CronExpression.EVERY_30_SECONDS)
+  async handleEasyTransactCron() {
+    const closeMinutes = getEasyTransactCloseMinutes(this.config);
+
+    await this.lockService.withLock(
+      'cron:payin:easy-transact',
+      25_000,
+      async () => {
+        const deadline = Date.now() + EASY_TRANSACT_BUDGET_MS;
+        const pendings =
+          await this.payinService.findPendingEasyTransactCharges(50);
+
+        for (const p of pendings) {
+          if (Date.now() >= deadline) {
+            this.logger.warn(
+              `EasyTransact cron budget reached with ${pendings.length} row(s) queued; remainder deferred to the next tick.`,
+            );
+            break;
+          }
+
+          try {
+            await this.easyTransactPayinService.reconcilePayin(
+              p.txRef,
+              closeMinutes,
+            );
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : 'unknown error';
+            this.logger.warn(
+              `Error reconciling EasyTransact payin ${p.txRef} : ${reason}`,
+            );
+          }
+        }
+      },
+    );
   }
 
   /**

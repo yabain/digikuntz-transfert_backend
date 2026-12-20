@@ -17,9 +17,11 @@ import {
  */
 export const NATIVE_PAYIN_ENABLED_KEY = 'NATIVE_PAYIN_ENABLED';
 export const NATIVE_CM_CLOSE_MINUTES_KEY = 'NATIVE_CM_CLOSE_MINUTES';
+export const EASY_TRANSACT_CLOSE_MINUTES_KEY = 'EASY_TRANSACT_CLOSE_MINUTES';
 
 export const DEFAULT_NATIVE_PAYIN_ENABLED = false;
 export const DEFAULT_NATIVE_CM_CLOSE_MINUTES = 30;
+export const DEFAULT_EASY_TRANSACT_CLOSE_MINUTES = 30;
 
 function readRaw(config: ConfigService | undefined, key: string): unknown {
   if (!config || typeof config.get !== 'function') return undefined;
@@ -44,5 +46,16 @@ export function getNativeCmCloseMinutes(config: ConfigService): number {
   return parsePositiveMinutes(
     readRaw(config, NATIVE_CM_CLOSE_MINUTES_KEY),
     DEFAULT_NATIVE_CM_CLOSE_MINUTES,
+  );
+}
+
+/**
+ * Fenêtre de clôture des payins EasyTransact restés `pending` (webhook non
+ * reçu et statut toujours non terminal). Défaut : 30 minutes.
+ */
+export function getEasyTransactCloseMinutes(config: ConfigService): number {
+  return parsePositiveMinutes(
+    readRaw(config, EASY_TRANSACT_CLOSE_MINUTES_KEY),
+    DEFAULT_EASY_TRANSACT_CLOSE_MINUTES,
   );
 }

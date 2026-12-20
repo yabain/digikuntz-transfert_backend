@@ -33,6 +33,7 @@ export enum PayinProvider {
   MPESA = 'mpesa',
   ORANGE_CM = 'orange_cm',
   MTN_CM = 'mtn_cm',
+  EASY_TRANSACT = 'easy_transact',
 }
 
 @Schema({

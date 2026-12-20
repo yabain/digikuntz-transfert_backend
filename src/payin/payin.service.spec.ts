@@ -375,6 +375,7 @@ describe('PayinService — native CM primitives', () => {
             'invoice',
             'transfer',
             'native_cm',
+            'easy_transact',
           ],
         },
       });

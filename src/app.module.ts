@@ -49,6 +49,7 @@ import { TraceModule } from './common/trace';
 import { IdempotencyModule } from './common/idempotency/idempotency.module';
 import { InvoiceModule } from './invoice/invoice.module';
 import { SystemBalanceModule } from './system-balance/system-balance.module';
+import { EasyTransactWebhookModule } from './easy-transact/easy-transact-webhook.module';
 
 @Module({
   imports: [
@@ -130,6 +131,7 @@ import { SystemBalanceModule } from './system-balance/system-balance.module';
     TraceModule,
     IdempotencyModule,
     SystemBalanceModule,
+    EasyTransactWebhookModule,
   ],
   controllers: [AppController],
   providers: [

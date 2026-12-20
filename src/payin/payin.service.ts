@@ -65,6 +65,14 @@ export const DIRECT_CHARGE_FLOWS = [
  */
 export const NATIVE_CM_FLOWS = ['native_cm'] as const;
 
+/**
+ * `meta.flow` value written by the EasyTransact payin path. Same isolation
+ * rationale as `NATIVE_CM_FLOWS`: its lifecycle is driven by the EasyTransact
+ * status API, webhook and dedicated cron, never by the hosted or Flutterwave
+ * direct-charge pollers.
+ */
+export const EASY_TRANSACT_FLOWS = ['easy_transact'] as const;
+
 /* ===== Types minimalistes FW (ce qui nous intéresse) ===== */
 type FWBaseResp<T = any> = {
   status?: string; // e.g. 'success'
@@ -457,6 +465,22 @@ export class PayinService {
   }
 
   /**
+   * Pending payins started by the EasyTransact path
+   * (`meta.flow: 'easy_transact'`, provider easy_transact), oldest first.
+   * Reconciled against the EasyTransact status endpoint by the dedicated cron.
+   */
+  async findPendingEasyTransactCharges(limit = 100): Promise<PayinDocument[]> {
+    return this.payinModel
+      .find({
+        status: PayinStatus.PENDING,
+        'meta.flow': { $in: EASY_TRANSACT_FLOWS },
+      })
+      .sort({ createdAt: 1 })
+      .limit(limit)
+      .exec();
+  }
+
+  /**
    * Writes a TERMINAL status on a native-CM payin, guarded by `status: PENDING`.
    *
    * The guard is what keeps the native reconciliation idempotent: a duplicate
@@ -475,6 +499,26 @@ export class PayinService {
     status: PayinStatus,
     patch: { error?: any; raw?: any } = {},
   ): Promise<PayinDocument | null> {
+    return this.markPendingPayinTerminal(txRef, status, patch);
+  }
+
+  /**
+   * Writes a terminal status on any pending payin, guarded by
+   * `status: PayinStatus.PENDING`.
+   *
+   * Provider-agnostic version of `markNativeCmTerminal`, used by the
+   * EasyTransact reconciliation/webhook path. The guard guarantees that only
+   * one concurrent path (webhook, cron, polling) can finalize the payin and
+   * therefore claim the credit.
+   */
+  async markPendingPayinTerminal(
+    txRef: string,
+    status: PayinStatus,
+    patch: { error?: any; raw?: any } = {},
+  ): Promise<PayinDocument | null> {
+    if (status === PayinStatus.PENDING) {
+      throw new Error('markPendingPayinTerminal requires a terminal status');
+    }
     const update: UpdateQuery<Payin> = { status };
     if (patch.error !== undefined) update.error = patch.error;
     if (patch.raw !== undefined) update.raw = patch.raw;
@@ -1162,7 +1206,7 @@ export class PayinService {
       .find({
         status: PayinStatus.PENDING,
         'meta.flow': {
-          $nin: [...DIRECT_CHARGE_FLOWS, ...NATIVE_CM_FLOWS],
+          $nin: [...DIRECT_CHARGE_FLOWS, ...NATIVE_CM_FLOWS, ...EASY_TRANSACT_FLOWS],
         },
       })
       .limit(limit)

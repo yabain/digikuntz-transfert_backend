@@ -60,6 +60,8 @@ import { SystemBalanceService } from 'src/system-balance/system-balance.service'
 import { EmailModule } from 'src/email/email.module';
 import { CommissionResolverModule } from 'src/common/services/commission-resolver.module';
 import { CryptService } from 'src/dev/crypt.service';
+import { EasyTransactModule } from 'src/easy-transact/easy-transact.module';
+import { EasyTransactPayinService } from 'src/easy-transact/easy-transact-payin.service';
 
 @Module({
   imports: [
@@ -79,6 +81,9 @@ import { CryptService } from 'src/dev/crypt.service';
     // `PayinRouteService` pour la voie native parallèle du pay-in.
     OrangeCmModule,
     MtnCmModule,
+    // Client EasyTransact (API partenaire + HMAC) partagé par l'aiguillage et
+    // le service de réconciliation/webhook.
+    EasyTransactModule,
     SystemModule,
     SystemBalanceModule,
     AppCacheModule,
@@ -110,6 +115,7 @@ import { CryptService } from 'src/dev/crypt.service';
     // de ce module, celui qui reçoit `setCredentials` (il existe une seconde
     // instance de `PayinService` côté `PayinModule`).
     PayinRouteService,
+    EasyTransactPayinService,
     PayinService,
     PayoutService,
     TransactionService,
@@ -122,6 +128,11 @@ import { CryptService } from 'src/dev/crypt.service';
     ServicePaymentService,
     OperationNotificationService,
   ],
-  exports: [FlutterwaveService, FlutterwaveApiService, PayinRouteService],
+  exports: [
+    FlutterwaveService,
+    FlutterwaveApiService,
+    PayinRouteService,
+    EasyTransactPayinService,
+  ],
 })
 export class FlutterwaveModule {}

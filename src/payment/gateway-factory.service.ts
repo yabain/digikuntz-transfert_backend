@@ -11,6 +11,8 @@ import { PaystackProvider } from './providers/paystack.provider';
 import { MpesaProvider } from './providers/mpesa.provider';
 import { OrangeCmProvider } from './providers/orange-cm.provider';
 import { MtnCmProvider } from './providers/mtn-cm.provider';
+import { EasyTransactService } from 'src/easy-transact/easy-transact.service';
+import { EasyTransactProvider } from './providers/easy-transact.provider';
 
 @Injectable()
 export class GatewayFactoryService {
@@ -23,6 +25,7 @@ export class GatewayFactoryService {
     private readonly mpesaService: MpesaService,
     private readonly orangeCmService: OrangeCmService,
     private readonly mtnCmService: MtnCmService,
+    private readonly easyTransactService: EasyTransactService,
   ) {}
 
   private readonly providerCache = new Map<string, PaymentGateway>();
@@ -69,6 +72,8 @@ export class GatewayFactoryService {
         return new OrangeCmProvider(this.orangeCmService);
       case 'mtn_cm':
         return new MtnCmProvider(this.mtnCmService);
+      case 'easy_transact':
+        return new EasyTransactProvider(this.easyTransactService);
       default:
         throw new NotFoundException(`Unsupported gateway type: "${type}"`);
     }

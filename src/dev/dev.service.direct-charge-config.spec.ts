@@ -17,6 +17,7 @@ const ORANGE_NUMBER = '691224472'; // 69x → ORANGEMONEY (CM, XAF)
 
 const flutterwaveGateway = { _id: 'gw-flw-1', type: 'flutterwave' as const };
 const orangeGateway = { _id: 'gw-orange-1', type: 'orange_cm' as const };
+const easyTransactGateway = { _id: 'gw-easy-1', type: 'easy_transact' as const };
 
 function payinMethod(overrides: Record<string, any> = {}) {
   return {
@@ -162,6 +163,10 @@ function buildHarness(overrides: {
       }
     : undefined;
 
+  const easyTransactPayinService = {
+    reconcilePayin: jest.fn().mockResolvedValue('pending'),
+  };
+
   const service = new DevService(
     devModel as any,
     transactionService as any,
@@ -177,6 +182,7 @@ function buildHarness(overrides: {
     payinRouteService as any,
     systemService as any,
     overrides.orangeCm ? (orangeCmService as any) : undefined,
+    easyTransactPayinService as any,
   );
 
   return {
@@ -189,6 +195,7 @@ function buildHarness(overrides: {
     systemService,
     payinRouteService,
     orangeCmService,
+    easyTransactPayinService,
   };
 }
 
@@ -316,6 +323,64 @@ describe('DevService.createDirectPayinTransaction — config devise par défaut'
       expect.anything(),
       expect.anything(),
     );
+  });
+
+  it('route vers la voie native easy_transact quand la méthode configurée pointe sur une passerelle easy_transact', async () => {
+    harness = buildHarness({
+      configuredMethod: payinMethod({ code: 'EASY_TRANSACT', gatewayId: easyTransactGateway }),
+      nativeRouteResult: {
+        status: 'pending',
+        transactionId: 'tx-native-1',
+        txRef: 'txEt-1',
+        amount: 1020,
+        currency: 'XAF',
+        provider: 'easy_transact',
+        chargeStatus: 'pending',
+        redirect_url: '',
+      },
+    });
+
+    const result = await harness.service.createDirectPayinTransaction(payload(), 'user-1');
+
+    expect(harness.fwService.directMobileMoneyCharge).not.toHaveBeenCalled();
+    expect(harness.payinRouteService.resolve).toHaveBeenCalledTimes(1);
+    expect(harness.payinRouteService.resolve.mock.calls[0][1]).toMatchObject({
+      method: 'mobile_money',
+      phone: ORANGE_NUMBER,
+      gatewayType: 'easy_transact',
+    });
+    expect(result).toMatchObject({
+      id: 'tx-native-1',
+      status: 'payin_pending',
+      data: expect.objectContaining({
+        provider: 'easy_transact',
+        payinMode: 'easy_transact',
+        paymentMethodCode: 'EASY_TRANSACT',
+        chargeStatus: 'pending',
+        txRef: 'txEt-1',
+      }),
+    });
+  });
+
+  it('déclenche le polling rapide EasyTransact sur un payin pending', async () => {
+    harness = buildHarness({
+      configuredMethod: payinMethod({ code: 'EASY_TRANSACT', gatewayId: easyTransactGateway }),
+      nativeRouteResult: {
+        status: 'pending',
+        transactionId: 'tx-native-1',
+        txRef: 'txEt-1',
+        amount: 1020,
+        currency: 'XAF',
+        provider: 'easy_transact',
+        chargeStatus: 'pending',
+        redirect_url: '',
+      },
+    });
+
+    await harness.service.createDirectPayinTransaction(payload(), 'user-1');
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(harness.easyTransactPayinService.reconcilePayin).toHaveBeenCalledWith('txEt-1');
   });
 
   it('refuse 400 CONFIGURED_METHOD_DISABLED si la méthode configurée n’est pas active au payin', async () => {

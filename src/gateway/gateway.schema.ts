@@ -1,12 +1,21 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
 
-export type GatewayType =
-  | 'flutterwave'
-  | 'paystack'
-  | 'mpesa'
-  | 'orange_cm'
-  | 'mtn_cm';
+/**
+ * Types de passerelles supportés. Source unique : le schéma Mongoose, le DTO
+ * de création/mise à jour et, côté back-office, le formulaire d'administration
+ * s'y réfèrent (liste `GATEWAY_TYPES`).
+ */
+export const GATEWAY_TYPES = [
+  'flutterwave',
+  'paystack',
+  'mpesa',
+  'orange_cm',
+  'mtn_cm',
+  'easy_transact',
+] as const;
+
+export type GatewayType = (typeof GATEWAY_TYPES)[number];
 
 /**
  * Devises qu'une passerelle peut encaisser.
@@ -52,7 +61,7 @@ export class Gateway extends Document {
 
   @Prop({
     required: true,
-    enum: ['flutterwave', 'paystack', 'mpesa', 'orange_cm', 'mtn_cm'],
+    enum: [...GATEWAY_TYPES],
   })
   type: GatewayType;
 

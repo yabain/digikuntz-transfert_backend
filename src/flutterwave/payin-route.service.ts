@@ -79,6 +79,11 @@ import { OrangeCmService } from 'src/orange-cm/orange-cm.service';
 import { MtnCmService } from 'src/mtn-cm/mtn-cm.service';
 import { CryptService } from 'src/dev/crypt.service';
 import { Gateway } from 'src/gateway/gateway.schema';
+import {
+  EasyTransactService,
+  mapEasyTransactStatusToLocal,
+  normalizeEasyTransactMsisdn,
+} from 'src/easy-transact/easy-transact.service';
 
 /** Flux d'encaissement qui passent par cet aiguillage. */
 export type PayinFlow = 'invoice' | 'payment_request' | 'transfer';
@@ -127,10 +132,11 @@ export interface PayinPayer {
   clientIp?: string;
   /**
    * Type de passerelle cible, renseigné par l'appelant quand la `PaymentMethod`
-   * résolue pointe vers une passerelle native Cameroun. Sans cette valeur, la
-   * voie native n'est JAMAIS tentée (comportement historique inchangé).
+   * résolue pointe vers une passerelle native (`orange_cm`, `mtn_cm` ou
+   * `easy_transact`). Sans cette valeur, la voie native n'est JAMAIS tentée
+   * (comportement historique inchangé).
    */
-  gatewayType?: 'orange_cm' | 'mtn_cm';
+  gatewayType?: 'orange_cm' | 'mtn_cm' | 'easy_transact';
 }
 
 /** Ce que l'appelant sait de son propre flux. */
@@ -148,6 +154,9 @@ export interface PayinRouteContext {
 
 /** Type de passerelle native Cameroun, tel qu'exposé par `PaymentMethod.gatewayId.type`. */
 export type NativeCmGatewayType = 'orange_cm' | 'mtn_cm';
+
+/** Types de passerelles natives routées par cet aiguillage (CM + EasyTransact). */
+export type NativeGatewayType = NativeCmGatewayType | 'easy_transact';
 
 @Injectable()
 export class PayinRouteService {
@@ -167,6 +176,7 @@ export class PayinRouteService {
     private readonly cryptService: CryptService,
     @InjectModel(Gateway.name) private readonly gatewayModel: mongoose.Model<Gateway>,
     @InjectModel(Payin.name) private readonly payinModel: mongoose.Model<PayinDocument>,
+    private readonly easyTransactService: EasyTransactService,
   ) {}
 
   /**
@@ -243,6 +253,21 @@ export class PayinRouteService {
 
     try {
       if (this.isNativeGateway(payer.gatewayType)) {
+        if (payer.gatewayType === 'easy_transact') {
+          if (!isNativePayinEnabled(this.config)) {
+            // Pas de repli silencieux vers Flutterwave quand l'admin a
+            // explicitement choisi EasyTransact : on signale le flag éteint.
+            throw new HttpException(
+              {
+                message:
+                  'EasyTransact pay-in is disabled (set NATIVE_PAYIN_ENABLED=true to enable it)',
+                code: 'EASY_TRANSACT_PAYIN_DISABLED',
+              },
+              HttpStatus.SERVICE_UNAVAILABLE,
+            );
+          }
+          return await this.payEasyTransact(transactionData, payer, context);
+        }
         if (isNativePayinEnabled(this.config)) {
           return await this.payNativeCm(transactionData, payer, context);
         }
@@ -409,6 +434,269 @@ export class PayinRouteService {
   }
 
   /**
+   * Voie **native EasyTransact** (agrégateur mobile money, API partenaire).
+   *
+   * Même séquence persist-then-charge que les voies natives CM :
+   *   1. credentials de la passerelle EasyTransact chargés/déchiffrés AVANT
+   *      toute écriture (clé API absente = erreur de configuration explicite) ;
+   *   2. `Transaction` créée, puis `Payin` `pending` persisté avec
+   *      `meta.flow: 'easy_transact'` et `meta.vendorReference = txRef` ;
+   *   3. marqueur `meta.initiateAttemptedAt` écrit AVANT l'appel réseau : une
+   *      requête retentée sur le même payin ne re-déclenche jamais l'initiation ;
+   *   4. `POST /transactions/initiate`. Un refus 4xx explicite est un rejet
+   *      pré-charge (repli hébergé possible) ; une erreur 5xx/timeout reste
+   *      ambigue et laisse le payin `pending` pour le cron/webhook ;
+   *   5. `DUPLICATE_ORDER_REFERENCE` est résolu par une consultation de statut,
+   *      jamais par une seconde initiation.
+   *
+   * Le crédit n'est jamais fait ici : le webhook signé, le cron de
+   * réconciliation (`EasyTransactPayinService.reconcilePayin`) ou le polling
+   * rapide du module DEV confirme le statut puis crédite via
+   * `FlutterwaveService.processSuccessfulPayin`.
+   */
+  private async payEasyTransact(
+    transactionData: any,
+    payer: PayinPayer,
+    context: PayinRouteContext,
+  ): Promise<PayinRouteResult> {
+    const currency = String(
+      transactionData.senderCurrency ||
+        transactionData.receiverCurrency ||
+        'XAF',
+    ).toUpperCase();
+    const phone = String(payer.phone ?? '')
+      .trim()
+      .replace(/^00/, '');
+    if (!phone) {
+      throw new HttpException(
+        {
+          message: 'The payer phone number is required for an EasyTransact charge',
+          code: 'INVALID_PHONE',
+        },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    // 1. Credentials AVANT toute écriture.
+    const gateway = await this.loadNativeGateway(
+      'easy_transact',
+      currency,
+      transactionData.gatewayId,
+    );
+    const creds = this.decryptGatewayCredentials(gateway);
+    this.easyTransactService.setCredentials(creds);
+    if (!this.easyTransactService.isConfigured()) {
+      throw new HttpException(
+        {
+          message:
+            'EasyTransact gateway is not configured (missing EASY_TRANSACT_API_KEY)',
+          code: 'EASY_TRANSACT_NOT_CONFIGURED',
+        },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    // Pays de l'opération : ISO2 du payeur s'il est fourni, sinon pays par
+    // défaut de la passerelle (EASY_TRANSACT_COUNTRY_CODE, défaut CM).
+    const requestedCountry = String(payer.country || '')
+      .trim()
+      .toUpperCase();
+    const countryCode = /^[A-Z]{2}$/.test(requestedCountry)
+      ? requestedCountry
+      : this.easyTransactService.getCountryCode();
+    const msisdn = normalizeEasyTransactMsisdn(phone, countryCode);
+    if (!msisdn) {
+      throw new HttpException(
+        {
+          message: 'The payer phone number is invalid for EasyTransact',
+          code: 'INVALID_PHONE',
+        },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    const serviceCode = this.easyTransactService.getPayinServiceCode();
+
+    // 2. Transaction + payin pending.
+    const savedTransaction =
+      await this.transactionService.createTransaction(transactionData);
+    if (!savedTransaction) {
+      throw new NotFoundException('Error to save transaction details');
+    }
+    const chargeAmount =
+      Number(savedTransaction.paymentWithTaxes) ||
+      Number(transactionData.estimation);
+    if (!Number.isFinite(chargeAmount) || chargeAmount <= 0) {
+      throw new HttpException(
+        { message: 'The charge amount is invalid', code: 'INVALID_AMOUNT' },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const txRef = this.payinService.generateTxRef('txEt');
+    const payin = await this.persistNativePayin({
+      txRef,
+      amount: chargeAmount,
+      currency,
+      customerEmail: payer.email || context.fallbackEmail || '',
+      customerName: payer.name,
+      transactionId: savedTransaction._id,
+      context,
+      provider: PayinProvider.EASY_TRANSACT,
+      msisdn,
+      gatewayId: String(gateway._id),
+      flow: 'easy_transact',
+      extraMeta: {
+        vendorReference: txRef,
+        countryCode,
+        serviceCode,
+      },
+    });
+
+    // Requête retentée sur le même payin : ne jamais ré-initier.
+    if (payin?.meta?.initiateAttemptedAt) {
+      this.logger.warn(
+        `${context.label}: EasyTransact payin ${txRef} already in flight — not re-initiating`,
+      );
+      return this.nativePendingResult(payin, context, savedTransaction._id);
+    }
+
+    await this.payinModel
+      .updateOne(
+        { txRef, status: PayinStatus.PENDING },
+        {
+          $set: {
+            'meta.initiateAttemptedAt': new Date().toISOString(),
+            'meta.vendorReference': txRef,
+          },
+        },
+      )
+      .exec();
+
+    try {
+      const result = await this.easyTransactService.initiateTransaction({
+        amount: chargeAmount,
+        currency_code: currency,
+        service_code: serviceCode,
+        country_code: countryCode,
+        sender_number: msisdn,
+        vendor_reference: txRef,
+      });
+      const mappedStatus = mapEasyTransactStatusToLocal(result.status);
+
+      // Refus explicite retourné en 200 : aucune somme n'est en vol, on peut
+      // clôturer le payin et replier vers l'hébergé.
+      if (mappedStatus === 'failed' || mappedStatus === 'cancelled') {
+        throw new HttpException(
+          {
+            message: `EasyTransact refused the transaction (${result.status || 'unknown status'})`,
+            code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+          },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+
+      await this.payinModel
+        .updateOne(
+          { txRef, status: PayinStatus.PENDING },
+          {
+            $set: {
+              raw: result.raw,
+              'meta.lastStatus': result.status || 'INITIATED',
+            },
+          },
+        )
+        .exec();
+
+      this.logger.log(
+        `${context.label}: EasyTransact payin ${txRef} initiated (status=${result.status || 'unknown'})`,
+      );
+
+      return {
+        status: 'pending',
+        transactionId: String(savedTransaction._id),
+        txRef,
+        amount: chargeAmount,
+        currency,
+        provider: PayinProvider.EASY_TRANSACT,
+        network: payer.network,
+        chargeStatus: 'pending',
+        redirect_url: '',
+      };
+    } catch (error: unknown) {
+      if (this.upstreamCodeOf(error) === 'DUPLICATE_ORDER_REFERENCE') {
+        // La référence existe déjà chez EasyTransact : une tentative antérieure
+        // est peut-être partie. On confirme par le statut, jamais par un second
+        // appel d'initiation.
+        try {
+          const remote =
+            await this.easyTransactService.getTransactionStatus(txRef);
+          await this.payinModel
+            .updateOne(
+              { txRef, status: PayinStatus.PENDING },
+              {
+                $set: {
+                  raw: remote.raw,
+                  'meta.lastStatus': remote.status || 'UNKNOWN',
+                },
+              },
+            )
+            .exec();
+          this.logger.warn(
+            `${context.label}: EasyTransact payin ${txRef} duplicate reference confirmed (status=${remote.status || 'unknown'})`,
+          );
+          return {
+            status: 'pending',
+            transactionId: String(savedTransaction._id),
+            txRef,
+            amount: chargeAmount,
+            currency,
+            provider: PayinProvider.EASY_TRANSACT,
+            network: payer.network,
+            chargeStatus: 'pending',
+            redirect_url: '',
+          };
+        } catch (statusError: unknown) {
+          this.logger.warn(
+            `${context.label}: EasyTransact payin ${txRef} duplicate reference; status lookup failed (${this.reason(statusError)})`,
+          );
+          throw new HttpException(
+            {
+              message:
+                'EasyTransact duplicate reference; the payment status could not be confirmed',
+              code: 'EASY_TRANSACT_AMBIGUOUS',
+            },
+            HttpStatus.BAD_GATEWAY,
+          );
+        }
+      }
+
+      return this.handleNativePreChargeFailure(error, {
+        transactionData,
+        payer,
+        context,
+        savedTransaction,
+        txRef,
+        currency,
+      });
+    }
+  }
+
+  /**
+   * Extrait le code d'erreur amont EasyTransact d'une `HttpException` produite
+   * par `EasyTransactService` (`details.upstreamCode` ou `code`).
+   */
+  private upstreamCodeOf(error: unknown): string {
+    if (!(error instanceof HttpException)) return '';
+    const response = error.getResponse();
+    if (!response || typeof response !== 'object') return '';
+    const body = response as Record<string, any>;
+    const details =
+      body.details && typeof body.details === 'object' ? body.details : {};
+    const candidate = details.upstreamCode ?? body.upstreamCode;
+    return typeof candidate === 'string' ? candidate : '';
+  }
+
+  /**
    * Gère un échec du débit natif **après** la persistance de la transaction.
    *
    * Seul un rejet pré-charge (token OAuth / `mp/init` Orange, numéro incohérent)
@@ -435,6 +723,11 @@ export class PayinRouteService {
       throw error;
     }
 
+    const directFlow =
+      params.payer.gatewayType === 'easy_transact'
+        ? 'easy_transact'
+        : 'native_cm';
+
     try {
       await this.payinService.markChargeTerminal(
         params.txRef,
@@ -459,7 +752,7 @@ export class PayinRouteService {
         redirectUrl: params.transactionData?.redirectUrl,
         meta: {
           flow: 'hosted_fallback',
-          directFlow: 'native_cm',
+          directFlow,
           directTxRef: params.txRef,
         },
       });
@@ -469,7 +762,7 @@ export class PayinRouteService {
         await this.transactionService.markPayinModeHosted(
           String(params.savedTransaction._id),
           {
-            from: 'native_cm',
+            from: directFlow,
             reason: 'NATIVE_PRE_CHARGE_FAILED',
             directTxRef: params.txRef,
           },
@@ -716,6 +1009,7 @@ export class PayinRouteService {
     provider: PayinProvider;
     msisdn: string;
     gatewayId: string;
+    flow?: 'native_cm' | 'easy_transact';
     extraMeta?: Record<string, unknown>;
   }): Promise<PayinDocument> {
     return this.payinService.createPendingPayin({
@@ -728,7 +1022,7 @@ export class PayinRouteService {
       channel: 'mobile_money',
       provider: params.provider,
       meta: {
-        flow: 'native_cm',
+        flow: params.flow ?? 'native_cm',
         msisdn: params.msisdn,
         gatewayId: params.gatewayId,
         ...(params.context.meta ?? {}),
@@ -792,13 +1086,17 @@ export class PayinRouteService {
   /** True when the payer method points to a native Cameroon gateway. */
   private isNativeGateway(
     gatewayType: unknown,
-  ): gatewayType is NativeCmGatewayType {
-    return gatewayType === 'orange_cm' || gatewayType === 'mtn_cm';
+  ): gatewayType is NativeGatewayType {
+    return (
+      gatewayType === 'orange_cm' ||
+      gatewayType === 'mtn_cm' ||
+      gatewayType === 'easy_transact'
+    );
   }
 
   /** Charge la passerelle native (par id si fourni, sinon active par type/devise). */
   private async loadNativeGateway(
-    gatewayType: NativeCmGatewayType,
+    gatewayType: NativeGatewayType,
     currency: string,
     gatewayId?: unknown,
   ): Promise<any> {

@@ -6,7 +6,8 @@ export type PaymentProvider =
   | 'paystack'
   | 'mpesa'
   | 'orange_cm'
-  | 'mtn_cm';
+  | 'mtn_cm'
+  | 'easy_transact';
 
 @Injectable()
 export class PaymentRouterService {

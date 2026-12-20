@@ -48,12 +48,20 @@ interface Harness {
   transactionService: { createTransaction: jest.Mock };
   orangeCmService: NativeServiceSpy;
   mtnCmService: NativeServiceSpy;
+  easyTransactService: {
+    setCredentials: jest.Mock;
+    isConfigured: jest.Mock;
+    getCountryCode: jest.Mock;
+    getPayinServiceCode: jest.Mock;
+    initiateTransaction: jest.Mock;
+    getTransactionStatus: jest.Mock;
+  };
 }
 
 function build(
   env: Record<string, string> = {},
   overrides: {
-    gatewayType?: 'orange_cm' | 'mtn_cm';
+    gatewayType?: 'orange_cm' | 'mtn_cm' | 'easy_transact';
     pendingPayinMeta?: Record<string, unknown>;
   } = {},
 ): Harness {
@@ -133,7 +141,25 @@ function build(
       .fn()
       .mockReturnValue({ exec: jest.fn().mockResolvedValue(nativeGatewayDoc) }),
   };
-  const payinModel = { updateOne: jest.fn().mockResolvedValue({}) };
+  const easyTransactService = {
+    setCredentials: jest.fn(),
+    isConfigured: jest.fn(() => true),
+    getCountryCode: jest.fn(() => 'CM'),
+    getPayinServiceCode: jest.fn(() => 'CASH_IN'),
+    initiateTransaction: jest.fn().mockResolvedValue({
+      status: 'INITIATED',
+      vendorReference: 'txEt-1',
+      data: { status: 'INITIATED', vendor_reference: 'txEt-1' },
+      raw: { status: 'INITIATED', vendor_reference: 'txEt-1' },
+    }),
+    getTransactionStatus: jest.fn(),
+  };
+
+  const payinModel = {
+    updateOne: jest.fn().mockReturnValue({
+      exec: jest.fn().mockResolvedValue({}),
+    }),
+  };
 
   const service = new PayinRouteService(
     gateway as unknown as FlutterwaveService,
@@ -145,6 +171,7 @@ function build(
     cryptService as any,
     gatewayModel as any,
     payinModel as any,
+    easyTransactService as any,
   );
 
   return {
@@ -154,6 +181,7 @@ function build(
     transactionService,
     orangeCmService,
     mtnCmService,
+    easyTransactService,
   };
 }
 
@@ -824,5 +852,200 @@ describe('PayinRouteService — voie native Cameroun', () => {
       expect(retried.orangeCmService.pay).not.toHaveBeenCalled();
       expect(result).toMatchObject({ chargeStatus: 'pending' });
     });
+  });
+});
+
+describe('PayinRouteService — voie native EasyTransact', () => {
+  const EASY_OVERRIDES = { gatewayType: 'easy_transact' as const };
+
+  it('initie un débit EasyTransact persist-then-charge avec vendor_reference = txRef', async () => {
+    const { service, gateway, easyTransactService, payinService, transactionService } =
+      build({ NATIVE_PAYIN_ENABLED: 'true' }, EASY_OVERRIDES);
+
+    const result = await service.resolve(
+      TRANSACTION,
+      {
+        method: 'mobile_money',
+        gatewayType: 'easy_transact',
+        phone: '691224472',
+      },
+      CONTEXT,
+    );
+
+    expect(result).toMatchObject({
+      provider: 'easy_transact',
+      chargeStatus: 'pending',
+      txRef: 'txNative-1',
+      amount: 5100,
+      currency: 'XAF',
+    });
+    expect(gateway.createDirectPayin).not.toHaveBeenCalled();
+    expect(gateway.createPayin).not.toHaveBeenCalled();
+    expect(transactionService.createTransaction).toHaveBeenCalledWith(TRANSACTION);
+    expect(payinService.createPendingPayin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'easy_transact',
+        channel: 'mobile_money',
+        meta: expect.objectContaining({
+          flow: 'easy_transact',
+          vendorReference: 'txNative-1',
+          countryCode: 'CM',
+          serviceCode: 'CASH_IN',
+        }),
+      }),
+    );
+    expect(easyTransactService.setCredentials).toHaveBeenCalled();
+    expect(easyTransactService.initiateTransaction).toHaveBeenCalledWith({
+      amount: 5100,
+      currency_code: 'XAF',
+      service_code: 'CASH_IN',
+      country_code: 'CM',
+      sender_number: '237691224472',
+      vendor_reference: 'txNative-1',
+    });
+  });
+
+  it('n’a jamais ré-initie un payin EasyTransact déjà marqué initiateAttemptedAt', async () => {
+    const { service, easyTransactService } = build(
+      { NATIVE_PAYIN_ENABLED: 'true' },
+      {
+        ...EASY_OVERRIDES,
+        pendingPayinMeta: { initiateAttemptedAt: new Date().toISOString() },
+      },
+    );
+
+    const result = await service.resolve(
+      TRANSACTION,
+      { method: 'mobile_money', gatewayType: 'easy_transact', phone: '691224472' },
+      CONTEXT,
+    );
+
+    expect(result).toMatchObject({ chargeStatus: 'pending', provider: 'easy_transact' });
+    expect(easyTransactService.initiateTransaction).not.toHaveBeenCalled();
+  });
+
+  it('refuse avec EASY_TRANSACT_PAYIN_DISABLED quand NATIVE_PAYIN_ENABLED est éteint', async () => {
+    const { service, gateway, transactionService } = build({}, EASY_OVERRIDES);
+
+    await expect(
+      service.resolve(
+        TRANSACTION,
+        { method: 'mobile_money', gatewayType: 'easy_transact', phone: '691224472' },
+        CONTEXT,
+      ),
+    ).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({ code: 'EASY_TRANSACT_PAYIN_DISABLED' }),
+    });
+    expect(gateway.createDirectPayin).not.toHaveBeenCalled();
+    expect(gateway.createPayin).not.toHaveBeenCalled();
+    expect(transactionService.createTransaction).not.toHaveBeenCalled();
+  });
+
+  it('replie en hébergé sans écriture native quand le numéro est absent', async () => {
+    const { service, gateway, transactionService, payinService } = build(
+      { NATIVE_PAYIN_ENABLED: 'true' },
+      EASY_OVERRIDES,
+    );
+
+    const result = await service.resolve(
+      TRANSACTION,
+      { method: 'mobile_money', gatewayType: 'easy_transact', phone: '' },
+      CONTEXT,
+    );
+
+    expect(transactionService.createTransaction).not.toHaveBeenCalled();
+    expect(payinService.createPendingPayin).not.toHaveBeenCalled();
+    expect(gateway.createPayin).toHaveBeenCalledTimes(1);
+    expect(gateway.createHostedPayinForTransaction).not.toHaveBeenCalled();
+  });
+
+  it('clôture le payin et replie en hébergé sur rejet pré-charge (4xx)', async () => {
+    const { service, gateway, easyTransactService, payinService } = build(
+      { NATIVE_PAYIN_ENABLED: 'true' },
+      EASY_OVERRIDES,
+    );
+    easyTransactService.initiateTransaction.mockRejectedValue(
+      new HttpException(
+        {
+          message: 'EasyTransact rejected the request',
+          code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+        },
+        400,
+      ),
+    );
+
+    const result = await service.resolve(
+      TRANSACTION,
+      { method: 'mobile_money', gatewayType: 'easy_transact', phone: '691224472' },
+      CONTEXT,
+    );
+
+    expect(payinService.markChargeTerminal).toHaveBeenCalledWith(
+      'txNative-1',
+      'tx-1',
+      'failed',
+      expect.any(Object),
+    );
+    expect(gateway.createHostedPayinForTransaction).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ chargeStatus: 'fallback_hosted' });
+  });
+
+  it('ne replie JAMAIS sur une erreur ambiguë (5xx) : le payin reste pending', async () => {
+    const { service, gateway, easyTransactService, payinService } = build(
+      { NATIVE_PAYIN_ENABLED: 'true' },
+      EASY_OVERRIDES,
+    );
+    easyTransactService.initiateTransaction.mockRejectedValue(
+      new HttpException(
+        {
+          message: 'EasyTransact request outcome is unknown',
+          code: 'EASY_TRANSACT_AMBIGUOUS',
+        },
+        502,
+      ),
+    );
+
+    await expect(
+      service.resolve(
+        TRANSACTION,
+        { method: 'mobile_money', gatewayType: 'easy_transact', phone: '691224472' },
+        CONTEXT,
+      ),
+    ).rejects.toMatchObject({ status: 502 });
+    expect(gateway.createHostedPayinForTransaction).not.toHaveBeenCalled();
+    expect(payinService.markChargeTerminal).not.toHaveBeenCalled();
+  });
+
+  it('résout DUPLICATE_ORDER_REFERENCE par consultation de statut, sans ré-initier', async () => {
+    const { service, easyTransactService } = build(
+      { NATIVE_PAYIN_ENABLED: 'true' },
+      EASY_OVERRIDES,
+    );
+    easyTransactService.initiateTransaction.mockRejectedValue(
+      new HttpException(
+        {
+          message: 'Duplicate reference',
+          code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+          details: { upstreamCode: 'DUPLICATE_ORDER_REFERENCE' },
+        },
+        400,
+      ),
+    );
+    easyTransactService.getTransactionStatus.mockResolvedValue({
+      status: 'PENDING',
+      data: { status: 'PENDING' },
+      raw: { status: 'PENDING' },
+    });
+
+    const result = await service.resolve(
+      TRANSACTION,
+      { method: 'mobile_money', gatewayType: 'easy_transact', phone: '691224472' },
+      CONTEXT,
+    );
+
+    expect(easyTransactService.getTransactionStatus).toHaveBeenCalledWith('txNative-1');
+    expect(easyTransactService.initiateTransaction).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ chargeStatus: 'pending', provider: 'easy_transact' });
   });
 });

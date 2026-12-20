@@ -15,6 +15,7 @@ import { PayoutService } from 'src/payout/payout.service';
 import { PaymentMethodService } from 'src/payment-method/payment-method.service';
 import { SystemService } from 'src/system/system.service';
 import { OrangeCmService } from 'src/orange-cm/orange-cm.service';
+import { EasyTransactPayinService } from 'src/easy-transact/easy-transact-payin.service';
 import { TStatus } from 'src/transaction/transaction.schema';
 import { PayinStatus } from 'src/payin/payin.schema';
 import { AuditLogService } from '../audit-log/audit-log.service';
@@ -45,6 +46,7 @@ export class DevService {
     private readonly payinRouteService?: PayinRouteService,
     private readonly systemService?: SystemService,
     private readonly orangeCmService?: OrangeCmService,
+    private readonly easyTransactPayinService?: EasyTransactPayinService,
   ) { }
 
   async getDevDataById(devId): Promise<any> {
@@ -778,22 +780,31 @@ export class DevService {
         : null;
 
     if (configuredDefault && configuredDefault.gatewayType !== 'flutterwave') {
-      // Voie native Cameroun configurée par l'admin : le routage centralisé
-      // gère persist-then-charge + push + réconciliation.
+      // Voie native (orange_cm / mtn_cm / easy_transact) configurée par
+      // l'admin : le routage centralisé gère persist-then-charge + push +
+      // réconciliation. Les bornes de la méthode s'appliquent aussi à ces voies.
       if (!this.payinRouteService) {
         throw new HttpException(
           { message: 'Native direct charge router unavailable' },
           HttpStatus.SERVICE_UNAVAILABLE,
         );
       }
+      this.assertAmountWithinMethodLimits(
+        configuredDefault.method,
+        Number(data.estimation),
+      );
       return this.routeNativeDirectCharge(
         {
           ...data,
           country: data.country || '',
         },
         userId,
-        configuredDefault.gatewayType as 'orange_cm' | 'mtn_cm',
+        configuredDefault.gatewayType as
+          | 'orange_cm'
+          | 'mtn_cm'
+          | 'easy_transact',
         configuredDefault.gatewayId,
+        String(configuredDefault.method?.code || ''),
       );
     }
 
@@ -1126,7 +1137,7 @@ export class DevService {
         );
       }
       const gatewayType = String((method as any)?.gatewayId?.type || '').toLowerCase();
-      if (!['flutterwave', 'orange_cm', 'mtn_cm'].includes(gatewayType)) {
+      if (!['flutterwave', 'orange_cm', 'mtn_cm', 'easy_transact'].includes(gatewayType)) {
         throw new HttpException(
           {
             message: `Configured default payin method for ${currencyCode}/${operatorUpper} has unsupported gateway`,
@@ -1156,16 +1167,17 @@ export class DevService {
   }
 
   /**
-   * Route un direct-charge `/dev` vers la voie NATIVE Cameroun (orange_cm /
-   * mtn_cm) via le routage centralisé `PayinRouteService.resolve` (persist-then-
-   * charge + push + réconciliation native). La réponse est ramenée au format
-   * historique `/dev/direct-charge` (`{ id, status, data }`).
+   * Route un direct-charge `/dev` vers une voie NATIVE (orange_cm / mtn_cm /
+   * easy_transact) via le routage centralisé `PayinRouteService.resolve`
+   * (persist-then-charge + push + réconciliation native). La réponse est ramenée
+   * au format historique `/dev/direct-charge` (`{ id, status, data }`).
    */
   private async routeNativeDirectCharge(
     data: any,
     userId: any,
-    gatewayType: 'orange_cm' | 'mtn_cm',
+    gatewayType: 'orange_cm' | 'mtn_cm' | 'easy_transact',
     gatewayId?: string,
+    methodCode?: string,
   ): Promise<any> {
     if (!this.payinRouteService) {
       throw new HttpException(
@@ -1239,7 +1251,11 @@ export class DevService {
       {
         flow: 'transfer' as any,
         userId,
-        meta: { transactionType: 'apiCall', flow: 'native_cm', source: '/dev/direct-charge' },
+        meta: {
+          transactionType: 'apiCall',
+          flow: gatewayType === 'easy_transact' ? 'easy_transact' : 'native_cm',
+          source: '/dev/direct-charge',
+        },
         label: 'DevAPI Direct-Charge',
       },
     );
@@ -1299,6 +1315,18 @@ export class DevService {
       }
     }
 
+    // EasyTransact : même schéma de polling rapide (5s × 6) via la
+    // réconciliation centrale (statut → terminal → crédit idempotent).
+    if (
+      chargeStatus === 'pending' &&
+      !result?.redirect_url &&
+      gatewayType === 'easy_transact' &&
+      this.easyTransactPayinService &&
+      txRef
+    ) {
+      void this.runQuickEasyTransactPoll({ txRef });
+    }
+
     const base = savedTransaction
       ? savedTransaction
       : {
@@ -1315,11 +1343,17 @@ export class DevService {
 
     return this.buildDevDirectResponse(base, {
       currency: data.currency,
-      paymentMethodCode: gatewayType === 'orange_cm' ? 'ORANGEMONEY' : 'MTN',
+      paymentMethodCode:
+        methodCode ||
+        (gatewayType === 'orange_cm'
+          ? 'ORANGEMONEY'
+          : gatewayType === 'mtn_cm'
+            ? 'MTN'
+            : 'MOBILE_MONEY'),
       provider,
       txRef,
       chargeStatus,
-      payinMode: 'native_cm',
+      payinMode: gatewayType === 'easy_transact' ? 'easy_transact' : 'native_cm',
       // Propage le repli hébergé exactement comme le chemin Flutterwave
       // historique : quand la charge est refusée (pré-charge) et qu'un checkout
       // hébergé est ouvert, le client API doit recevoir le lien de paiement sur
@@ -1407,6 +1441,50 @@ export class DevService {
       const timer = setInterval(tick, QUICK_POLL_INTERVAL_MS);
       timer.unref?.();
       // Première vérification immédiate (pas d'attente de 5s au démarrage).
+      void tick();
+    });
+  }
+
+  /**
+   * Polling ASYNCHRONE de confirmation d'un direct-charge EasyTransact.
+   * Même cadence que le polling Orange (toutes les 5s, 6 tentatives max ~30s) et
+   * même garantie d'idempotence : la réconciliation centrale
+   * (`EasyTransactPayinService.reconcilePayin`) interroge le statut, écrit le
+   * terminal avec la garde `pending` et crédite via `processSuccessfulPayin`.
+   * Au-delà de 30s, le cron EasyTransact (30s) et le webhook poursuivent.
+   */
+  private async runQuickEasyTransactPoll(params: {
+    txRef: string;
+  }): Promise<void> {
+    const QUICK_POLL_INTERVAL_MS = 5_000;
+    const QUICK_POLL_MAX_ATTEMPTS = 6; // ~30s max
+    let attempts = 0;
+
+    return new Promise<void>((resolve) => {
+      const tick = async (): Promise<void> => {
+        attempts += 1;
+        try {
+          const status = await this.easyTransactPayinService!.reconcilePayin(
+            params.txRef,
+          );
+          if (status !== 'pending') {
+            clearInterval(timer);
+            resolve();
+            return;
+          }
+        } catch {
+          // Erreur transitoire (statut indisponible) : on retente au tick suivant.
+        }
+        if (attempts >= QUICK_POLL_MAX_ATTEMPTS) {
+          // ~30s écoulées : le cron EasyTransact prend le relais (idempotent).
+          clearInterval(timer);
+          resolve();
+        }
+      };
+
+      const timer = setInterval(tick, QUICK_POLL_INTERVAL_MS);
+      timer.unref?.();
+      // Première vérification immédiate.
       void tick();
     });
   }

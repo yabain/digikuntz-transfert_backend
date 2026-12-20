@@ -10,6 +10,7 @@ import { PaystackModule } from '../paystack/paystack.module';
 import { MpesaModule } from '../mpesa/mpesa.module';
 import { OrangeCmModule } from '../orange-cm/orange-cm.module';
 import { MtnCmModule } from '../mtn-cm/mtn-cm.module';
+import { EasyTransactModule } from '../easy-transact/easy-transact.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { MtnCmModule } from '../mtn-cm/mtn-cm.module';
     forwardRef(() => MpesaModule),
     forwardRef(() => OrangeCmModule),
     forwardRef(() => MtnCmModule),
+    EasyTransactModule,
   ],
   providers: [GatewayLoaderService, GatewayFactoryService, PaymentRouterService],
   exports: [GatewayLoaderService, GatewayFactoryService, PaymentRouterService],

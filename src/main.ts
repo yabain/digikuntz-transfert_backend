@@ -175,6 +175,11 @@ async function bootstrap() {
   appLogger.setContext('Bootstrap');
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: appLogger,
+    // Le parsing JSON est enregistré explicitement plus bas avec `verify`
+    // (capture du corps brut pour la signature HMAC des webhooks EasyTransact).
+    // Sans cette option, le parseur intégré de Nest consommerait le corps avant
+    // notre middleware et `req.rawBody` resterait vide.
+    bodyParser: false,
   });
 
   // --- Handlers globaux pour éviter que le backend tombe ---
@@ -216,7 +221,17 @@ async function bootstrap() {
   app.use(helmet(helmetOptions));
 
   // Limite de taille des corps de requête JSON (anti-DoS)
-  app.use(express.json({ limit: '1mb' }));
+  // Capture du corps brut JSON pour les webhooks à signature HMAC
+  // (EasyTransact : HMAC sur `rawBody + timestamp`). Le parsing reste
+  // inchangé ; on ajoute seulement `req.rawBody` (Buffer) avant complétion.
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = Buffer.from(buf);
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
   // Utiliser le proxy (nginx) pour lire la vraie IP via X-Forwarded-For

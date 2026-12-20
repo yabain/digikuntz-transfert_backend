@@ -9,6 +9,7 @@
 import { GatewayFactoryService } from './gateway-factory.service';
 import { OrangeCmProvider } from './providers/orange-cm.provider';
 import { MtnCmProvider } from './providers/mtn-cm.provider';
+import { EasyTransactProvider } from './providers/easy-transact.provider';
 
 interface FactoryHarness {
   factory: GatewayFactoryService;
@@ -19,6 +20,7 @@ interface FactoryHarness {
     mpesaService: Record<string, never>;
     orangeCmService: { setCredentials: jest.Mock };
     mtnCmService: { setCredentials: jest.Mock };
+    easyTransactService: { setCredentials: jest.Mock };
   };
 }
 
@@ -29,7 +31,19 @@ function build(type: string): FactoryHarness {
       name: `Gateway ${type}`,
       type,
       currency: 'XAF',
-      credentials: { apiKey: 'credential-value' },
+      credentials:
+        type === 'easy_transact'
+          ? {
+              apiKey: 'credential-value',
+              apiSecret: 'secret',
+              webhookSecret: 'webhook-secret',
+              baseUrl: 'https://api.easy-transact.net',
+              countryCode: 'CM',
+              serviceCodePayin: 'CASH_IN',
+              serviceCodePayout: 'CASH_OUT',
+              timeoutMs: 25000,
+            }
+          : { apiKey: 'credential-value' },
     }),
   };
 
@@ -39,6 +53,7 @@ function build(type: string): FactoryHarness {
     mpesaService: {},
     orangeCmService: { setCredentials: jest.fn() },
     mtnCmService: { setCredentials: jest.fn() },
+    easyTransactService: { setCredentials: jest.fn() },
   };
 
   const factory = new GatewayFactoryService(
@@ -48,6 +63,7 @@ function build(type: string): FactoryHarness {
     services.mpesaService as any,
     services.orangeCmService as any,
     services.mtnCmService as any,
+    services.easyTransactService as any,
   );
 
   return { factory, gatewayLoader, services };
@@ -74,6 +90,24 @@ describe('GatewayFactoryService.forCurrency', () => {
     expect(provider).toBeInstanceOf(MtnCmProvider);
     expect(services.mtnCmService.setCredentials).toHaveBeenCalledWith({
       apiKey: 'credential-value',
+    });
+  });
+
+  it('retourne un EasyTransactProvider chargé pour une passerelle active easy_transact', async () => {
+    const { factory, services } = build('easy_transact');
+
+    const provider = await factory.forCurrency('XAF');
+
+    expect(provider).toBeInstanceOf(EasyTransactProvider);
+    expect(services.easyTransactService.setCredentials).toHaveBeenCalledWith({
+      apiKey: 'credential-value',
+      apiSecret: 'secret',
+      webhookSecret: 'webhook-secret',
+      baseUrl: 'https://api.easy-transact.net',
+      countryCode: 'CM',
+      serviceCodePayin: 'CASH_IN',
+      serviceCodePayout: 'CASH_OUT',
+      timeoutMs: 25000,
     });
   });
 

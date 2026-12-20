@@ -8,7 +8,7 @@ import {
   IsNumber,
   Min,
 } from 'class-validator';
-import { GATEWAY_CURRENCIES } from './gateway.schema';
+import { GATEWAY_CURRENCIES, GATEWAY_TYPES } from './gateway.schema';
 
 export class CreateGatewayDto {
   @ApiProperty({ example: 'Flutterwave XAF' })
@@ -28,9 +28,9 @@ export class CreateGatewayDto {
   @IsString()
   imageUrl?: string;
 
-  @ApiProperty({ enum: ['flutterwave', 'paystack', 'mpesa', 'orange_cm', 'mtn_cm'] })
+  @ApiProperty({ enum: [...GATEWAY_TYPES] })
   @IsString()
-  @IsIn(['flutterwave', 'paystack', 'mpesa', 'orange_cm', 'mtn_cm'])
+  @IsIn([...GATEWAY_TYPES])
   type: string;
 
   @ApiProperty({ enum: [...GATEWAY_CURRENCIES] })

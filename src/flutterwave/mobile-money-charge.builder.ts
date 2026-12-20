@@ -94,6 +94,11 @@ export const PRE_CHARGE_REJECTION_CODES = [
   // hébergé est sûr. Une fois `/pay` (Orange) ou `requesttopay` (MTN) émis,
   // l'erreur reste ambiguë et n'utilise jamais ce code.
   'NATIVE_PRE_CHARGE_FAILED',
+  // EasyTransact a explicitement refusé l'initiation (4xx métier/validation) :
+  // aucune transaction n'a été acceptée en amont, le repli hébergé est sûr.
+  // Les 401/403 (configuration), 5xx, timeouts et coupures réseau n'utilisent
+  // jamais ce code (résultat ambigu ou erreur d'exploitation).
+  'EASY_TRANSACT_PRE_CHARGE_FAILED',
 ] as const;
 
 /**
