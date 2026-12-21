@@ -111,9 +111,7 @@ export class PaymentMethodService {
       .populate(this.gatewayPopulate);
   }
 
-  async findByCountry(
-    countryId: string,
-  ): Promise<PaymentMethod[]> {
+  async findByCountry(countryId: string): Promise<PaymentMethod[]> {
     return this.paymentMethodModel
       .find({ countryId })
       .sort({ name: 1 })
@@ -133,7 +131,9 @@ export class PaymentMethodService {
    * @returns {Promise<PaymentMethod[]>} - Méthodes actives, triées par nom.
    */
   async findActivePayinByCurrency(currency: string): Promise<PaymentMethod[]> {
-    const normalized = String(currency || '').trim().toUpperCase();
+    const normalized = String(currency || '')
+      .trim()
+      .toUpperCase();
     // Devise ISO uniquement : évite qu'une valeur arbitraire (ou une expression
     // régulière) soit injectée dans le filtre ci-dessous.
     if (!/^[A-Z]{3}$/.test(normalized)) return [];
@@ -154,7 +154,54 @@ export class PaymentMethodService {
       .populate(this.gatewayPopulate);
   }
 
-  async update(id: string, dto: UpdatePaymentMethodDto): Promise<PaymentMethod> {
+  /**
+   * Méthode de payout active pour un code opérateur.
+   *
+   * Les transactions de retrait historiques ne stockent que l'opérateur
+   * (`OM`, `MTN`, ...), alors que plusieurs méthodes peuvent partager un code
+   * (ancienne méthode Flutterwave inactive + nouvelle méthode EasyTransact
+   * active). On privilégie donc une méthode réellement ouverte au payout et,
+   * pour Orange, l'alias `OM` / `ORANGEMONEY`.
+   */
+  async findActivePayoutByCode(
+    code: string,
+    currency?: string,
+  ): Promise<PaymentMethod | null> {
+    const normalized = String(code || '')
+      .trim()
+      .toUpperCase();
+    if (!normalized) return null;
+    const aliases =
+      normalized === 'OM'
+        ? ['OM', 'ORANGEMONEY']
+        : normalized === 'ORANGEMONEY'
+          ? ['ORANGEMONEY', 'OM']
+          : [normalized];
+
+    const filter: any = {
+      code: { $in: aliases },
+      statusPayout: true,
+    };
+    const normalizedCurrency = String(currency || '')
+      .trim()
+      .toUpperCase();
+    if (/^[A-Z]{3}$/.test(normalizedCurrency)) {
+      filter.currency = {
+        $regex: `^${normalizedCurrency}$`,
+        $options: 'i',
+      };
+    }
+
+    return this.paymentMethodModel
+      .findOne(filter)
+      .populate('countryId')
+      .populate(this.gatewayPopulate);
+  }
+
+  async update(
+    id: string,
+    dto: UpdatePaymentMethodDto,
+  ): Promise<PaymentMethod> {
     if (!mongoose.Types.ObjectId.isValid(id)) {
       throw new NotFoundException('Invalid payment method ID');
     }
@@ -170,10 +217,12 @@ export class PaymentMethodService {
       );
     }
 
-    const updated = await this.paymentMethodModel.findByIdAndUpdate(id, dto, {
-      new: true,
-      runValidators: true,
-    }).populate(this.gatewayPopulate);
+    const updated = await this.paymentMethodModel
+      .findByIdAndUpdate(id, dto, {
+        new: true,
+        runValidators: true,
+      })
+      .populate(this.gatewayPopulate);
     if (!updated) {
       throw new NotFoundException('Payment method not found');
     }
@@ -230,7 +279,9 @@ export class PaymentMethodService {
       // laisser passer appliquerait silencieusement le taux système, donc un
       // montant différent de celui affiché dans le récapitulatif.
       if (usesPayerMethod) {
-        throw new BadRequestException(`Payment method '${code.toUpperCase()}' not found`);
+        throw new BadRequestException(
+          `Payment method '${code.toUpperCase()}' not found`,
+        );
       }
       return data;
     }
@@ -302,7 +353,9 @@ export class PaymentMethodService {
       );
     }
 
-    const rate = Number(isTransfer ? method.taxesTransfer : method.taxesPayment);
+    const rate = Number(
+      isTransfer ? method.taxesTransfer : method.taxesPayment,
+    );
     if (Number.isFinite(rate) && rate >= 0) {
       data.taxRateOverride = rate;
     }

@@ -28,6 +28,7 @@ function build(overrides?: {
     claimTransactionForPayout: jest.fn(),
   };
   const paymentMethodService = {
+    findActivePayoutByCode: jest.fn().mockResolvedValue(overrides?.method),
     findByCode: jest.fn().mockResolvedValue(overrides?.method),
   };
   const gatewayModel = {
@@ -89,6 +90,26 @@ describe('FlutterwaveService.payout — routage EasyTransact', () => {
     expect(
       m.transactionService.claimTransactionForPayout,
     ).not.toHaveBeenCalled();
+  });
+
+  it('uses the active payout method for the OM operator alias', async () => {
+    const m = build({
+      transaction: { paymentMethod: 'OM' },
+      method: { gatewayId: { _id: GATEWAY_ID, type: 'easy_transact' } },
+    });
+
+    await m.service.payout(TX_ID, 'user-1');
+
+    expect(m.paymentMethodService.findActivePayoutByCode).toHaveBeenCalledWith(
+      'OM',
+      'XAF',
+    );
+    expect(m.easyTransactPayoutService.initiatePayout).toHaveBeenCalledWith(
+      TX_ID,
+      'user-1',
+      false,
+      GATEWAY_ID,
+    );
   });
 
   it('resolves the gateway type when only its id is populated', async () => {

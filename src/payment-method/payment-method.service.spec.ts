@@ -87,14 +87,20 @@ describe('PaymentMethodService.resolveTaxOverride', () => {
   it('refuse une méthode d’une autre devise', async () => {
     const service = buildFinder(XAF_METHOD);
     await expect(
-      service.resolveTaxOverride({ currency: 'NGN', paymentMethod: 'MOMO' }, 'payin'),
+      service.resolveTaxOverride(
+        { currency: 'NGN', paymentMethod: 'MOMO' },
+        'payin',
+      ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('refuse une méthode désactivée pour le sens demandé', async () => {
     const service = buildFinder({ ...XAF_METHOD, statusPayin: false });
     await expect(
-      service.resolveTaxOverride({ currency: 'XAF', paymentMethod: 'MOMO' }, 'payin'),
+      service.resolveTaxOverride(
+        { currency: 'XAF', paymentMethod: 'MOMO' },
+        'payin',
+      ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -126,7 +132,10 @@ describe('PaymentMethodService.resolveTaxOverride', () => {
     }
 
     it('utilise le taxesTransfer de la méthode payeur, même sans statusPayout', async () => {
-      const service = buildFinderByCode({ CARD: CARD_METHOD, MOMO: RECEIVER_METHOD });
+      const service = buildFinderByCode({
+        CARD: CARD_METHOD,
+        MOMO: RECEIVER_METHOD,
+      });
 
       const data = await service.resolveTaxOverride(
         {
@@ -143,7 +152,10 @@ describe('PaymentMethodService.resolveTaxOverride', () => {
     });
 
     it('privilégie la méthode payeur sur la méthode de réception', async () => {
-      const service = buildFinderByCode({ CARD: CARD_METHOD, MOMO: RECEIVER_METHOD });
+      const service = buildFinderByCode({
+        CARD: CARD_METHOD,
+        MOMO: RECEIVER_METHOD,
+      });
 
       const data = await service.resolveTaxOverride(
         {
@@ -262,5 +274,43 @@ describe('PaymentMethodService bornes de montant', () => {
         maxAmount: 0,
       } as any),
     ).resolves.toBeDefined();
+  });
+});
+
+describe('PaymentMethodService.findActivePayoutByCode', () => {
+  function buildService() {
+    const method = { _id: 'pm-1', code: 'ORANGEMONEY', statusPayout: true };
+    const model: any = {
+      findOne: jest.fn(() => ({
+        populate: jest.fn(() => ({
+          populate: jest.fn().mockResolvedValue(method),
+        })),
+      })),
+    };
+    return { model, method, service: new PaymentMethodService(model) };
+  }
+
+  it('résout l’alias OM vers la méthode ORANGEMONEY active de la devise', async () => {
+    const { model, method, service } = buildService();
+
+    await expect(service.findActivePayoutByCode('om', 'xaf')).resolves.toBe(
+      method,
+    );
+    expect(model.findOne).toHaveBeenCalledWith({
+      code: { $in: ['OM', 'ORANGEMONEY'] },
+      statusPayout: true,
+      currency: { $regex: '^XAF$', $options: 'i' },
+    });
+  });
+
+  it('ne filtre pas sur une devise invalide', async () => {
+    const { model, service } = buildService();
+
+    await service.findActivePayoutByCode('MTN', 'XAF.*');
+
+    expect(model.findOne).toHaveBeenCalledWith({
+      code: { $in: ['MTN'] },
+      statusPayout: true,
+    });
   });
 });

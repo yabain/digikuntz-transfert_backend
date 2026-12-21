@@ -182,7 +182,10 @@ export class FlutterwaveService {
   private async requireActiveFlutterwaveGateway(
     currency?: string,
   ): Promise<void> {
-    const cur = String(currency || 'XAF').trim().toUpperCase() || 'XAF';
+    const cur =
+      String(currency || 'XAF')
+        .trim()
+        .toUpperCase() || 'XAF';
     const activeGateway = await this.gatewayModel
       .findOne({ type: 'flutterwave', currency: cur, isActive: true })
       .exec();
@@ -2092,7 +2095,8 @@ export class FlutterwaveService {
     if (!isHostedFallbackEnabled(this.config)) return null;
 
     const refused =
-      (params.error !== undefined && isDefinitiveChargeRejection(params.error)) ||
+      (params.error !== undefined &&
+        isDefinitiveChargeRejection(params.error)) ||
       this.isFailedChargeEnvelope(params.chargeEnvelope);
     if (!refused) return null;
 
@@ -2100,7 +2104,8 @@ export class FlutterwaveService {
     if (!transactionId) return null;
 
     const description = this.describeChargeError(
-      params.error ?? params.chargeEnvelope ?? { message: 'Direct charge refused' },
+      params.error ??
+        params.chargeEnvelope ?? { message: 'Direct charge refused' },
     );
 
     // Clôt AVANT d'ouvrir l'autre voie : un payin direct laissé `pending` serait
@@ -3216,9 +3221,13 @@ export class FlutterwaveService {
     let methodGwId: string | undefined;
     let method: any = null;
     if (tx?.paymentMethod) {
-      method = await this.paymentMethodService
-        .findByCode(tx.paymentMethod)
-        .catch(() => null);
+      method =
+        (await this.paymentMethodService
+          .findActivePayoutByCode(tx.paymentMethod, currency)
+          .catch(() => null)) ||
+        (await this.paymentMethodService
+          .findByCode(tx.paymentMethod)
+          .catch(() => null));
       const gw = method?.gatewayId as any;
       methodGwId = gw?._id ? String(gw._id) : gw ? String(gw) : undefined;
     }
