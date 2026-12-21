@@ -73,7 +73,7 @@ function buildService(overrides?: {
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const mpesa = { setCredentials: jest.fn() };
 
-  const args = new Array<unknown>(23).fill({});
+  const args = new Array<unknown>(24).fill({});
   args[API] = {};
   args[PAYIN] = payin;
   args[TRANSACTION] = transaction;

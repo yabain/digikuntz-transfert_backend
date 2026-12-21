@@ -12,6 +12,7 @@ export enum PayoutProvider {
   FLUTTERWAVE = 'flutterwave',
   PAYSTACK = 'paystack',
   MPESA = 'mpesa',
+  EASY_TRANSACT = 'easy_transact',
 }
 
 export enum PayoutStatus {
@@ -69,6 +70,15 @@ export class Payout extends Document  {
 
   @Prop({ default: PayoutProvider.FLUTTERWAVE })
   provider: PayoutProvider;
+
+  /**
+   * Passerelle concrète utilisée pour ce payout (ex. gateway EasyTransact
+   * choisie via la méthode de paiement). Permet de recharger les bons
+   * credentials lors de la réconciliation même si la passerelle a été
+   * désactivée entre-temps.
+   */
+  @Prop()
+  gatewayId?: string;
 }
 
 export const PayoutSchema = SchemaFactory.createForClass(Payout);

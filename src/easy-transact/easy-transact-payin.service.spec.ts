@@ -42,6 +42,9 @@ const build = () => {
     findById: jest.fn(() => ({ exec: jest.fn().mockResolvedValue(gatewayDoc) })),
     findOne: jest.fn(() => ({ exec: jest.fn().mockResolvedValue(gatewayDoc) })),
   };
+  const easyTransactPayoutService: any = {
+    handleWebhook: jest.fn().mockResolvedValue(null),
+  };
 
   const service = new EasyTransactPayinService(
     easyTransactService,
@@ -50,6 +53,7 @@ const build = () => {
     flutterwaveService,
     cryptService,
     gatewayModel,
+    easyTransactPayoutService,
   );
 
   return {
@@ -61,6 +65,7 @@ const build = () => {
     cryptService,
     gatewayModel,
     gatewayDoc,
+    easyTransactPayoutService,
   };
 };
 

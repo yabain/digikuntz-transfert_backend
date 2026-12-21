@@ -68,6 +68,7 @@ import { AuditLogService } from 'src/audit-log/audit-log.service';
 import { InvoiceService } from 'src/invoice/invoice.service';
 import { SystemBalanceService } from 'src/system-balance/system-balance.service';
 import { sanitizeFlutterwaveError as mapFlutterwaveError } from './flutterwave-error.util';
+import { EasyTransactPayoutService } from 'src/easy-transact/easy-transact-payout.service';
 
 @Injectable()
 export class FlutterwaveService {
@@ -110,6 +111,7 @@ export class FlutterwaveService {
     @Inject(forwardRef(() => InvoiceService))
     private invoiceService: InvoiceService,
     private systemBalanceService: SystemBalanceService,
+    private easyTransactPayoutService: EasyTransactPayoutService,
   ) {}
 
   setCredentials(creds: Record<string, any>): void {
@@ -3131,6 +3133,80 @@ export class FlutterwaveService {
   }
 
   // ---------- Payouts ----------
+  /**
+   * Détermine si un payout doit passer par EasyTransact plutôt que Flutterwave.
+   *
+   * Ordre de résolution :
+   *  1. passerelle liée à la méthode de paiement du bénéficiaire (source de
+   *     vérité de l'admin) ;
+   *  2. passerelle historisée sur la transaction (payin) si elle est
+   *     explicitement EasyTransact ;
+   *  3. passerelle active de la devise.
+   *
+   * Les paiements bancaires (`BANK`) restent sur Flutterwave : le contrat
+   * EasyTransact intégré est mobile money (`CASH_OUT`).
+   */
+  private async resolveEasyTransactPayoutRoute(
+    transaction: any,
+    method: any,
+    methodGatewayId?: string,
+  ): Promise<{ use: boolean; gatewayId?: string }> {
+    if (!transaction) return { use: false };
+    if (this.getreceiverAccountType(transaction) === 'bank') {
+      return { use: false };
+    }
+    const transactionCurrency = String(
+      transaction.receiverCurrency || transaction.senderCurrency || 'XAF',
+    ).toUpperCase();
+    // KES reste sur le flux M-Pesa historique (B2C), pas EasyTransact.
+    if (transactionCurrency === 'KES') {
+      return { use: false };
+    }
+
+    const populatedGateway = method?.gatewayId as any;
+    const populatedType = String(populatedGateway?.type || '').toLowerCase();
+    if (populatedType) {
+      return {
+        use: populatedType === 'easy_transact',
+        gatewayId: methodGatewayId,
+      };
+    }
+
+    if (methodGatewayId) {
+      const gateway = await this.gatewayModel
+        .findById(methodGatewayId)
+        .exec()
+        .catch(() => null);
+      const type = String(gateway?.type || '').toLowerCase();
+      if (type) {
+        return { use: type === 'easy_transact', gatewayId: methodGatewayId };
+      }
+    }
+
+    if (transaction.gatewayId) {
+      const gateway = await this.gatewayModel
+        .findById(transaction.gatewayId)
+        .exec()
+        .catch(() => null);
+      if (
+        gateway &&
+        String(gateway.type || '').toLowerCase() === 'easy_transact'
+      ) {
+        return { use: true, gatewayId: String(gateway._id) };
+      }
+    }
+
+    const activeGateway = await this.gatewayModel
+      .findOne({ currency: transactionCurrency, isActive: true })
+      .exec()
+      .catch(() => null);
+    const activeType = String(activeGateway?.type || '').toLowerCase();
+    return {
+      use: activeType === 'easy_transact',
+      gatewayId: activeGateway?._id ? String(activeGateway._id) : undefined,
+    };
+  }
+
   async payout(transactionId: string, userId: any, retrying: boolean = false) {
     const tx = await this.transactionService
       .findById(transactionId)
@@ -3138,12 +3214,30 @@ export class FlutterwaveService {
     const currency = tx?.receiverCurrency || tx?.senderCurrency || 'XAF';
 
     let methodGwId: string | undefined;
+    let method: any = null;
     if (tx?.paymentMethod) {
-      const method = await this.paymentMethodService
+      method = await this.paymentMethodService
         .findByCode(tx.paymentMethod)
         .catch(() => null);
       const gw = method?.gatewayId as any;
       methodGwId = gw?._id ? String(gw._id) : gw ? String(gw) : undefined;
+    }
+
+    // Payout EasyTransact (CASH_OUT) : la passerelle est choisie par la méthode
+    // de paiement du bénéficiaire ou, à défaut, par la passerelle active de la
+    // devise. On ne charge jamais les credentials Flutterwave pour ce flux.
+    const easyTransact = await this.resolveEasyTransactPayoutRoute(
+      tx,
+      method,
+      methodGwId,
+    );
+    if (easyTransact.use) {
+      return this.easyTransactPayoutService.initiatePayout(
+        transactionId,
+        userId,
+        retrying,
+        easyTransact.gatewayId,
+      );
     }
 
     await this.loadDbCredentials(currency, methodGwId);

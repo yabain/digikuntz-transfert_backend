@@ -62,6 +62,7 @@ function buildService(initial: PayoutRow) {
     {} as any, // operationNotificationService
     {} as any, // paystackService
     {} as any, // flutterwaveApi
+    {} as any, // easyTransactPayoutService
   );
   return { service, payoutModel, transactionService };
 }

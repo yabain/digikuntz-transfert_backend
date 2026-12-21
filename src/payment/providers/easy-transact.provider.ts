@@ -6,25 +6,36 @@ import {
   mapEasyTransactStatusToLocal,
   normalizeEasyTransactMsisdn,
 } from 'src/easy-transact/easy-transact.service';
+import { FlutterwaveService } from 'src/flutterwave/flutterwave.service';
 
 /**
  * Adaptateur EasyTransact du contrat `PaymentGateway`.
  *
- * Périmètre : encaissement mobile money (`createPayin`), consultation de statut.
- * Le crédit du solde et la clôture de transaction passent par
- * `EasyTransactPayinService` (webhook, cron, polling DEV), comme pour Orange CM
- * et MTN CM. Décaissement, solde et liste de transactions → 501 tant que le
- * workflow dédié n'est pas branché.
+ * Périmètre : encaissement mobile money (`createPayin`), décaissement
+ * (`payout`, `verifyPayout`) et consultation de statut.
+ *
+ * Le cycle de vie complet (création du `Payout`, transitions de transaction,
+ * remboursement en cas d'échec, webhook et cron) est centralisé dans
+ * `EasyTransactPayinService` / `EasyTransactPayoutService`. Les payouts sont
+ * délégués à `FlutterwaveService.payout`, qui route vers EasyTransact ou
+ * Flutterwave selon la méthode de paiement / la passerelle active. Solde et
+ * liste de transactions restent en 501 : l'API partenaire n'expose pas ces
+ * endpoints.
  */
 export class EasyTransactProvider implements PaymentGateway {
-  constructor(private readonly service: EasyTransactService) {}
+  constructor(
+    private readonly service: EasyTransactService,
+    private readonly flutterwaveService: FlutterwaveService,
+  ) {}
 
   setCredentials(credentials: Record<string, any>): void {
     this.service.setCredentials(credentials);
   }
 
   async createPayin(transactionData: any, userId: string): Promise<any> {
-    const amount = Number(transactionData.estimation || transactionData.amount || 0);
+    const amount = Number(
+      transactionData.estimation || transactionData.amount || 0,
+    );
     const currency = String(
       transactionData.currency || transactionData.senderCurrency || 'XAF',
     ).toUpperCase();
@@ -95,7 +106,10 @@ export class EasyTransactProvider implements PaymentGateway {
     };
   }
 
-  processSuccessfulPayin(transaction: any, transactionId: string): Promise<any> {
+  processSuccessfulPayin(
+    transaction: any,
+    transactionId: string,
+  ): Promise<any> {
     throw new HttpException(
       { message: 'processSuccessfulPayin not implemented for EasyTransact' },
       HttpStatus.NOT_IMPLEMENTED,
@@ -109,20 +123,28 @@ export class EasyTransactProvider implements PaymentGateway {
     );
   }
 
-  payout(transactionId: string, userId: string, retrying?: boolean): Promise<any> {
-    throw new HttpException(
-      { message: 'payout not implemented for EasyTransact' },
-      HttpStatus.NOT_IMPLEMENTED,
+  payout(
+    transactionId: string,
+    userId: string,
+    retrying?: boolean,
+  ): Promise<any> {
+    return this.flutterwaveService.payout(
+      transactionId,
+      userId,
+      retrying === true,
     );
   }
 
-  async verifyPayout(reference: string): Promise<any> {
-    const remote = await this.service.getTransactionStatus(reference);
-    return {
-      status: mapEasyTransactStatusToLocal(remote.status),
-      upstreamStatus: remote.status,
-      raw: remote.raw,
-    };
+  async verifyPayout(
+    reference: string,
+    verifyPayout?: boolean,
+    _flwTxId?: string,
+  ): Promise<any> {
+    return this.flutterwaveService.verifyPayout(
+      reference,
+      verifyPayout === true,
+      _flwTxId,
+    );
   }
 
   getBanksList(country: string): Promise<any> {
@@ -132,7 +154,10 @@ export class EasyTransactProvider implements PaymentGateway {
     );
   }
 
-  createTransferFromBalance(transactionData: any, userId: string): Promise<any> {
+  createTransferFromBalance(
+    transactionData: any,
+    userId: string,
+  ): Promise<any> {
     throw new HttpException(
       { message: 'createTransferFromBalance not implemented for EasyTransact' },
       HttpStatus.NOT_IMPLEMENTED,
@@ -144,7 +169,9 @@ export class EasyTransactProvider implements PaymentGateway {
   }
 
   async checkPayoutStatus(reference: string, flwTxId?: string): Promise<any> {
-    const remote = await this.service.getTransactionStatus(flwTxId || reference);
+    const remote = await this.service.getTransactionStatus(
+      flwTxId || reference,
+    );
     return {
       status: mapEasyTransactStatusToLocal(remote.status),
       upstreamStatus: remote.status,

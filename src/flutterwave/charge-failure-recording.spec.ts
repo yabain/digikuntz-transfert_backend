@@ -25,8 +25,8 @@ type ServiceArgs = ConstructorParameters<typeof FlutterwaveService>;
 const PAYIN_ARG_INDEX = 4;
 /** 0-based index of `ConfigService` in the constructor. */
 const CONFIG_ARG_INDEX = 17;
-/** The constructor takes 23 collaborators; only two matter here. */
-const CONSTRUCTOR_ARITY = 23;
+/** The constructor takes 24 collaborators; only two matter here. */
+const CONSTRUCTOR_ARITY = 24;
 
 interface PayinServiceStub {
   markChargeTerminal: jest.Mock;

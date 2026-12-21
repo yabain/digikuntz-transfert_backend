@@ -62,6 +62,7 @@ import { CommissionResolverModule } from 'src/common/services/commission-resolve
 import { CryptService } from 'src/dev/crypt.service';
 import { EasyTransactModule } from 'src/easy-transact/easy-transact.module';
 import { EasyTransactPayinService } from 'src/easy-transact/easy-transact-payin.service';
+import { EasyTransactPayoutService } from 'src/easy-transact/easy-transact-payout.service';
 
 @Module({
   imports: [
@@ -116,6 +117,7 @@ import { EasyTransactPayinService } from 'src/easy-transact/easy-transact-payin.
     // instance de `PayinService` côté `PayinModule`).
     PayinRouteService,
     EasyTransactPayinService,
+    EasyTransactPayoutService,
     PayinService,
     PayoutService,
     TransactionService,
@@ -133,6 +135,7 @@ import { EasyTransactPayinService } from 'src/easy-transact/easy-transact-payin.
     FlutterwaveApiService,
     PayinRouteService,
     EasyTransactPayinService,
+    EasyTransactPayoutService,
   ],
 })
 export class FlutterwaveModule {}

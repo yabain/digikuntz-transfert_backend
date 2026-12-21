@@ -73,7 +73,10 @@ export class GatewayFactoryService {
       case 'mtn_cm':
         return new MtnCmProvider(this.mtnCmService);
       case 'easy_transact':
-        return new EasyTransactProvider(this.easyTransactService);
+        return new EasyTransactProvider(
+          this.easyTransactService,
+          this.flutterwaveService,
+        );
       default:
         throw new NotFoundException(`Unsupported gateway type: "${type}"`);
     }

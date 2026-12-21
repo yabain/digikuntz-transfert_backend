@@ -4,6 +4,7 @@ import { EasyTransactProvider } from './easy-transact.provider';
 describe('EasyTransactProvider', () => {
   let provider: EasyTransactProvider;
   let easyTransactService: any;
+  let flutterwaveService: any;
 
   beforeEach(() => {
     easyTransactService = {
@@ -23,7 +24,14 @@ describe('EasyTransactProvider', () => {
         raw: { status: 'SUCCESS' },
       }),
     };
-    provider = new EasyTransactProvider(easyTransactService);
+    flutterwaveService = {
+      payout: jest.fn().mockResolvedValue({ _id: 'tx-1' }),
+      verifyPayout: jest.fn().mockResolvedValue({ reference: 'payout-1' }),
+    };
+    provider = new EasyTransactProvider(
+      easyTransactService,
+      flutterwaveService,
+    );
   });
 
   describe('setCredentials', () => {
@@ -71,7 +79,12 @@ describe('EasyTransactProvider', () => {
         raw: {},
       });
       const result = await provider.createPayin(
-        { estimation: 100, currency: 'XAF', senderContact: '691224472', txRef: 'tx-1' },
+        {
+          estimation: 100,
+          currency: 'XAF',
+          senderContact: '691224472',
+          txRef: 'tx-1',
+        },
         'user-1',
       );
       expect(result.status).toBe('successful');
@@ -95,7 +108,10 @@ describe('EasyTransactProvider', () => {
 
     it('throws 400 when amount is not positive', async () => {
       await expect(
-        provider.createPayin({ estimation: 0, currency: 'XAF', senderContact: '691224472' }, 'user-1'),
+        provider.createPayin(
+          { estimation: 0, currency: 'XAF', senderContact: '691224472' },
+          'user-1',
+        ),
       ).rejects.toBeInstanceOf(HttpException);
     });
 
@@ -110,29 +126,53 @@ describe('EasyTransactProvider', () => {
     it('maps upstream status and calls getTransactionStatus', async () => {
       const result = await provider.verifyPayin('tx-1');
       expect(result).toEqual(
-        expect.objectContaining({ status: 'successful', upstreamStatus: 'SUCCESS' }),
+        expect.objectContaining({
+          status: 'successful',
+          upstreamStatus: 'SUCCESS',
+        }),
       );
-      expect(easyTransactService.getTransactionStatus).toHaveBeenCalledWith('tx-1');
+      expect(easyTransactService.getTransactionStatus).toHaveBeenCalledWith(
+        'tx-1',
+      );
     });
 
     it('checkPayinStatus delegates and prefers flwTxId', async () => {
       await provider.checkPayinStatus('tx-1', 'flw-9');
-      expect(easyTransactService.getTransactionStatus).toHaveBeenCalledWith('flw-9');
+      expect(easyTransactService.getTransactionStatus).toHaveBeenCalledWith(
+        'flw-9',
+      );
+    });
+  });
+
+  describe('payout', () => {
+    it('delegates payout initiation to the shared payout router', async () => {
+      const result = await provider.payout('tx-1', 'user-1', true);
+
+      expect(flutterwaveService.payout).toHaveBeenCalledWith(
+        'tx-1',
+        'user-1',
+        true,
+      );
+      expect(result).toEqual({ _id: 'tx-1' });
+    });
+
+    it('delegates verifyPayout to the shared payout verifier', async () => {
+      const result = await provider.verifyPayout('payout-1', true, 'flw-1');
+
+      expect(flutterwaveService.verifyPayout).toHaveBeenCalledWith(
+        'payout-1',
+        true,
+        'flw-1',
+      );
+      expect(result).toEqual({ reference: 'payout-1' });
     });
   });
 
   describe('unsupported operations', () => {
     it('processSuccessfulPayin throws 501', () => {
-      expect(() => provider.processSuccessfulPayin({}, 'tx-1')).toThrow(HttpException);
-    });
-
-    it('payout throws 501', () => {
-      try {
-        provider.payout('tx-1', 'user-1');
-        fail('expected throw');
-      } catch (e: any) {
-        expect(e.getStatus()).toBe(HttpStatus.NOT_IMPLEMENTED);
-      }
+      expect(() => provider.processSuccessfulPayin({}, 'tx-1')).toThrow(
+        HttpException,
+      );
     });
 
     it('getBalance throws 501', () => {

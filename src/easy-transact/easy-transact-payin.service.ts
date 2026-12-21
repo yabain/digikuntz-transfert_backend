@@ -21,11 +21,13 @@ import {
   EasyTransactService,
   mapEasyTransactStatusToLocal,
 } from './easy-transact.service';
+import {
+  EasyTransactGatewayResolution,
+  loadEasyTransactGateway,
+} from './easy-transact-gateway.util';
+import { EasyTransactPayoutService } from './easy-transact-payout.service';
 
-export interface EasyTransactGatewayResolution {
-  gateway: any;
-  credentials: Record<string, any>;
-}
+export type { EasyTransactGatewayResolution };
 
 export interface EasyTransactWebhookInput {
   rawBody: string;
@@ -38,6 +40,7 @@ export interface EasyTransactWebhookResult {
   status: 'ok';
   ignored?: string;
   payin?: any;
+  payout?: any;
 }
 
 /**
@@ -70,6 +73,7 @@ export class EasyTransactPayinService {
     private readonly cryptService: CryptService,
     @InjectModel(Gateway.name)
     private readonly gatewayModel: mongoose.Model<Gateway>,
+    private readonly easyTransactPayoutService: EasyTransactPayoutService,
   ) {}
 
   /**
@@ -81,46 +85,13 @@ export class EasyTransactPayinService {
     currency: string,
     gatewayId?: string,
   ): Promise<EasyTransactGatewayResolution> {
-    const normalizedCurrency = String(currency || '')
-      .trim()
-      .toUpperCase();
-    let gateway: any = null;
-
-    if (gatewayId && /^[a-f0-9]{24}$/i.test(gatewayId)) {
-      gateway = await this.gatewayModel.findById(gatewayId).exec();
-      if (gateway && gateway.type !== 'easy_transact') {
-        gateway = null;
-      }
-    }
-    if (!gateway) {
-      const filter: Record<string, any> = {
-        type: 'easy_transact',
-        isActive: true,
-      };
-      if (normalizedCurrency) filter.currency = normalizedCurrency;
-      gateway = await this.gatewayModel.findOne(filter).exec();
-    }
-    if (!gateway) {
-      throw new NotFoundException(
-        `No active easy_transact gateway found for ${normalizedCurrency || 'unknown currency'}`,
-      );
-    }
-
-    let credentials: Record<string, any> = {};
-    try {
-      const decrypted = this.cryptService.decryptWithPassphrase(
-        gateway.credentials,
-      );
-      const parsed = JSON.parse(decrypted);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        credentials = parsed;
-      }
-    } catch {
-      credentials = {};
-    }
-
-    this.easyTransactService.setCredentials(credentials);
-    return { gateway, credentials };
+    return loadEasyTransactGateway({
+      gatewayModel: this.gatewayModel,
+      cryptService: this.cryptService,
+      easyTransactService: this.easyTransactService,
+      currency,
+      gatewayId,
+    });
   }
 
   /**
@@ -237,7 +208,13 @@ export class EasyTransactPayinService {
     }
 
     const payin: any = await this.payinService.getPayinByTxRef(vendorReference);
-    if (!payin || payin.provider !== PayinProvider.EASY_TRANSACT) {
+    if (!payin) {
+      const payoutResult =
+        await this.easyTransactPayoutService.handleWebhook(input);
+      if (payoutResult) return payoutResult;
+      return { status: 'ok', ignored: 'payin_not_found' };
+    }
+    if (payin.provider !== PayinProvider.EASY_TRANSACT) {
       return { status: 'ok', ignored: 'payin_not_found' };
     }
 

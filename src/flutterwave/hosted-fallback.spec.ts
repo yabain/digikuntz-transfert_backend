@@ -91,7 +91,7 @@ function build(env: Record<string, string> = {}) {
   };
   const mpesa = { setCredentials: jest.fn() };
 
-  const args = new Array<unknown>(23).fill({});
+  const args = new Array<unknown>(24).fill({});
   args[API] = api;
   args[PAYIN] = payin;
   args[TRANSACTION] = transaction;

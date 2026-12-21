@@ -32,6 +32,12 @@ export class PayoutCron {
             await this.payoutService.forceFailStuckPayout(p.reference, String(p.transactionId));
           }
         } catch (err) {
+          if (this.isConfigurationError(err, p.provider)) {
+            this.logger.warn(
+              `(payout cron) EasyTransact configuration error for ${p.reference}; keeping payout pending`,
+            );
+            continue;
+          }
           if (this.payoutService.isMoreThan8HoursAhead(p.updatedAt)) {
             this.payoutService.forceFailStuckPayout(p.reference, String(p.transactionId));
           }
@@ -39,5 +45,26 @@ export class PayoutCron {
         }
       }
     });
+  }
+
+  /**
+   * Une erreur d'authentification / configuration EasyTransact ne prouve pas
+   * que le payout n'a pas été exécuté : on ne rembourse jamais automatiquement
+   * dans ce cas, même après le délai de 8 h.
+   */
+  private isConfigurationError(err: any, provider?: string): boolean {
+    if (String(provider || '').toLowerCase() !== 'easy_transact') {
+      return false;
+    }
+    const response =
+      typeof err?.getResponse === 'function' ? err.getResponse() : null;
+    const code = String(response?.code || '');
+    const status = typeof err?.getStatus === 'function' ? err.getStatus() : null;
+    return (
+      code === 'EASY_TRANSACT_AUTH_FAILED' ||
+      code === 'EASY_TRANSACT_NOT_CONFIGURED' ||
+      status === 404 ||
+      status === 503
+    );
   }
 }

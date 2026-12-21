@@ -28,6 +28,7 @@ import { OperationNotificationService } from 'src/notification/operation-notific
 import { MpesaService } from 'src/mpesa/mpesa.service';
 import { PaystackService } from 'src/paystack/paystack.service';
 import { FlutterwaveApiService } from 'src/flutterwave/flutterwave-api.service';
+import { EasyTransactPayoutService } from 'src/easy-transact/easy-transact-payout.service';
 
 @Injectable()
 export class PayoutService {
@@ -49,6 +50,7 @@ export class PayoutService {
     private operationNotificationService: OperationNotificationService,
     private readonly paystackService: PaystackService,
     private readonly flutterwaveApi: FlutterwaveApiService,
+    private readonly easyTransactPayoutService: EasyTransactPayoutService,
   ) {}
 
   private normalizeMpesaPayoutStatus(raw?: any): string {
@@ -142,7 +144,9 @@ export class PayoutService {
     const status =
       provider === PayoutProvider.PAYSTACK || provider === PayoutProvider.MPESA
         ? this.normalizeMpesaPayoutStatus(providerData)
-        : this.normalizeStatus(providerData?.data?.status);
+        : provider === PayoutProvider.EASY_TRANSACT
+          ? this.normalizeEasyTransactPayoutStatus(providerData)
+          : this.normalizeStatus(providerData?.data?.status);
 
     try {
       const created = await this.payoutModel.create({
@@ -161,6 +165,7 @@ export class PayoutService {
         status,
         raw: providerData,
         flwTxId: String(providerData?.data?.id ?? ''),
+        gatewayId: payloadPayout.gatewayId,
       });
 
       // Always return a plain JSON object (avoid circular Mongoose internals in downstream raw saves)
@@ -175,6 +180,21 @@ export class PayoutService {
       }
       throw error;
     }
+  }
+
+  private normalizeEasyTransactPayoutStatus(raw?: any): string {
+    const status = String(
+      raw?.status ?? raw?.raw?.status ?? raw?.data?.status ?? '',
+    )
+      .trim()
+      .toUpperCase();
+    if (status === 'SUCCESS') return PayoutStatus.SUCCESSFUL;
+    if (
+      ['FAILED', 'TIMEOUT', 'REVERSED', 'REFUNDED', 'EXPIRED'].includes(status)
+    ) {
+      return PayoutStatus.FAILED;
+    }
+    return PayoutStatus.PROCESSING;
   }
 
   /**
@@ -341,6 +361,13 @@ export class PayoutService {
 
     if (localPayout.provider === PayoutProvider.MPESA) {
       return this.verifyPayoutForMpesa(reference, updateOnPending);
+    }
+
+    if (localPayout.provider === PayoutProvider.EASY_TRANSACT) {
+      return this.easyTransactPayoutService.verifyPayout(
+        reference,
+        updateOnPending,
+      );
     }
 
     return this.verifyPayoutForFlutterwave(reference, updateOnPending, flwTxId, localPayout);
