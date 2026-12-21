@@ -47,11 +47,12 @@ describe('EasyTransactProvider', () => {
       );
 
       expect(easyTransactService.initiateTransaction).toHaveBeenCalledWith({
-        amount: 100,
+        amount: '100',
         currency_code: 'XAF',
         service_code: 'CASH_IN',
         country_code: 'CM',
         sender_number: '237691224472',
+        receiver_number: '237691224472',
         vendor_reference: 'tx-1',
       });
       expect(result).toEqual(

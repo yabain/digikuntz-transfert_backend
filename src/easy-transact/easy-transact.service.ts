@@ -29,7 +29,11 @@ export type EasyTransactLocalStatus =
   | 'cancelled';
 
 export interface EasyTransactInitiatePayload {
-  amount: number;
+  /**
+   * Chaîne décimale, comme dans l'appel partenaire de référence
+   * (`"amount": "500"`). L'API partenaire attend ce format.
+   */
+  amount: string;
   currency_code: string;
   service_code: string;
   country_code: string;
@@ -524,12 +528,51 @@ export class EasyTransactService {
     const upstream = axiosError?.response?.data;
     const upstreamCode =
       typeof upstream?.code === 'string' ? upstream.code : undefined;
-    const upstreamDetail =
-      typeof upstream?.detail === 'string' ? upstream.detail : undefined;
+
+    // `detail` est généralement une chaîne, mais certaines validations amont
+    // renvoient un tableau d'objets (`[{ msg: '...' }]`) ou un objet. Sans
+    // extraction, le message devenait générique et masquait la cause réelle.
+    const rawDetail = upstream?.detail;
+    let upstreamDetail: string | undefined;
+    if (typeof rawDetail === 'string' && rawDetail.trim()) {
+      upstreamDetail = rawDetail.trim();
+    } else if (Array.isArray(rawDetail)) {
+      upstreamDetail =
+        rawDetail
+          .map((item) =>
+            typeof item === 'string'
+              ? item
+              : typeof item?.msg === 'string'
+                ? item.msg
+                : typeof item?.message === 'string'
+                  ? item.message
+                  : '',
+          )
+          .filter(Boolean)
+          .slice(0, 3)
+          .join('; ') || undefined;
+    } else if (rawDetail && typeof rawDetail === 'object') {
+      const nestedMessage =
+        typeof rawDetail.message === 'string' ? rawDetail.message : '';
+      upstreamDetail = nestedMessage.trim() || undefined;
+    }
+    if (!upstreamDetail && typeof upstream?.message === 'string') {
+      upstreamDetail = upstream.message.trim() || undefined;
+    }
+
+    // Une erreur d'autorisation / de liste blanche IP peut arriver avec un
+    // statut 4xx autre que 401/403 selon la couche amont. Elle reste une erreur
+    // de configuration : ne jamais la traiter comme un rejet métier pré-charge
+    // (sinon le paiement basculerait à tort vers un autre prestataire).
+    const authRelated =
+      /whitelist|unauthori[sz]ed|invalid\s+api[\s_-]*key|authentication/i.test(
+        `${upstreamDetail ?? ''} ${upstreamCode ?? ''}`,
+      );
+
     const errorCode = axiosError?.code;
 
     // Erreur de configuration / autorisation : pas un rejet métier, aucun repli.
-    if (status === 401 || status === 403) {
+    if (status === 401 || status === 403 || authRelated) {
       this.logger.warn(
         `EasyTransact ${method} ${path} authentication failed (status=${status}, code=${upstreamCode ?? 'none'})`,
       );

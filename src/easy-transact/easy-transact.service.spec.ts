@@ -147,7 +147,7 @@ describe('EasyTransactService credentials', () => {
     const { service } = buildService();
     await expect(
       service.initiateTransaction({
-        amount: 100,
+        amount: '100',
         currency_code: 'XAF',
         service_code: 'CASH_IN',
         country_code: 'CM',
@@ -172,7 +172,7 @@ describe('EasyTransactService request', () => {
     http.request.mockReturnValue(of({ data: { status: 'SUCCESS' } }));
 
     await service.initiateTransaction({
-      amount: 100,
+      amount: '100',
       currency_code: 'XAF',
       service_code: 'CASH_IN',
       country_code: 'CM',
@@ -210,7 +210,7 @@ describe('EasyTransactService request', () => {
 
     await expect(
       service.initiateTransaction({
-        amount: 100,
+        amount: '100',
         currency_code: 'XAF',
         service_code: 'CASH_IN',
         country_code: 'CM',
@@ -231,7 +231,7 @@ describe('EasyTransactService request', () => {
 
     await expect(
       service.initiateTransaction({
-        amount: 100,
+        amount: '100',
         currency_code: 'XAF',
         service_code: 'CASH_IN',
         country_code: 'CM',
@@ -240,6 +240,66 @@ describe('EasyTransactService request', () => {
     ).rejects.toMatchObject({
       status: HttpStatus.BAD_GATEWAY,
       response: expect.objectContaining({ code: 'EASY_TRANSACT_AUTH_FAILED' }),
+    });
+  });
+
+  it('traite une erreur de liste blanche IP (même en 400) comme AUTH_FAILED, sans repli', async () => {
+    http.request.mockReturnValue(
+      throwError(() => ({
+        response: {
+          status: 400,
+          data: {
+            code: 'UNKNOWN_ERROR',
+            detail: 'Your IP address is not whitelisted for this partner account.',
+          },
+        },
+      })),
+    );
+
+    await expect(
+      service.initiateTransaction({
+        amount: '100',
+        currency_code: 'XAF',
+        service_code: 'CASH_IN',
+        country_code: 'CM',
+        vendor_reference: 'tx-1',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.BAD_GATEWAY,
+      response: expect.objectContaining({
+        code: 'EASY_TRANSACT_AUTH_FAILED',
+        message: 'Your IP address is not whitelisted for this partner account.',
+      }),
+    });
+  });
+
+  it('extrait le message d’une validation 422 (detail en tableau) dans le rejet pré-charge', async () => {
+    http.request.mockReturnValue(
+      throwError(() => ({
+        response: {
+          status: 422,
+          data: {
+            detail: [{ msg: 'amount must be a string' }],
+          },
+        },
+      })),
+    );
+
+    await expect(
+      service.initiateTransaction({
+        amount: '100',
+        currency_code: 'XAF',
+        service_code: 'CASH_IN',
+        country_code: 'CM',
+        vendor_reference: 'tx-1',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.BAD_REQUEST,
+      response: expect.objectContaining({
+        code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+        message: 'amount must be a string',
+        details: expect.objectContaining({ status: 422 }),
+      }),
     });
   });
 
@@ -268,7 +328,7 @@ describe('EasyTransactService request', () => {
     );
 
     const res = await service.initiateTransaction({
-      amount: 100,
+      amount: '100',
       currency_code: 'XAF',
       service_code: 'CASH_IN',
       country_code: 'CM',
@@ -284,7 +344,7 @@ describe('EasyTransactService request', () => {
       of({ data: { data: { status: 'SUCCESS', vendor_reference: 'tx-9' } } }),
     );
     const res = await service.initiateTransaction({
-      amount: 100,
+      amount: '100',
       currency_code: 'XAF',
       service_code: 'CASH_IN',
       country_code: 'CM',
@@ -328,7 +388,7 @@ describe('EasyTransactService request', () => {
     http.request.mockReturnValue(of({ data: { status: 'SUCCESS', id: 'chk-1' } }));
 
     const res = await service.createCheckoutLink({
-      amount: 100,
+      amount: '100',
       currency_code: 'XAF',
       service_code: 'CASH_IN',
       country_code: 'CM',

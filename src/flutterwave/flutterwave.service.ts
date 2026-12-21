@@ -168,6 +168,34 @@ export class FlutterwaveService {
   }
 
   /**
+   * Refuse toute NOUVELLE opération Flutterwave quand aucun gateway actif
+   * n'existe pour la devise.
+   *
+   * `loadDbCredentials` conserve volontairement les credentials en mémoire
+   * lorsqu'aucun gateway actif n'est trouvé (utile pour réconcilier un payin
+   * déjà en vol). Sans ce garde-fou, un repli hébergé pouvait donc créer un
+   * nouveau paiement Flutterwave avec des credentials périmés alors que
+   * l'admin avait désactivé la passerelle.
+   */
+  private async requireActiveFlutterwaveGateway(
+    currency?: string,
+  ): Promise<void> {
+    const cur = String(currency || 'XAF').trim().toUpperCase() || 'XAF';
+    const activeGateway = await this.gatewayModel
+      .findOne({ type: 'flutterwave', currency: cur, isActive: true })
+      .exec();
+    if (!activeGateway) {
+      throw new HttpException(
+        {
+          message: `No active Flutterwave gateway is configured for currency "${cur}"`,
+          code: 'FLUTTERWAVE_GATEWAY_INACTIVE',
+        },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+  }
+
+  /**
    * Charge les identifiants Flutterwave adaptés à un payin avant toute
    * vérification upstream (webhook ou cron). Sans cela, un processus fraîchement
    * démarré gardait `fwSecret` vide et la re-vérification `verify_by_reference`
@@ -943,12 +971,19 @@ export class FlutterwaveService {
       if (gw) selectedGatewayType = gw.type;
     }
 
-    await this.loadDbCredentials(
+    const currency = String(
       transactionData.senderCurrency ||
         transactionData.receiverCurrency ||
         'XAF',
-      transactionData.gatewayId,
-    );
+    ).toUpperCase();
+
+    // Une passerelle désactivée ne doit jamais servir à créer un nouveau
+    // paiement Flutterwave, même si ses credentials sont encore en mémoire.
+    if (selectedGatewayType !== 'paystack' && selectedGatewayType !== 'mpesa') {
+      await this.requireActiveFlutterwaveGateway(currency);
+    }
+
+    await this.loadDbCredentials(currency, transactionData.gatewayId);
 
     // Router par type de gateway (pas par devise)
     if (selectedGatewayType === 'paystack') {
@@ -1985,6 +2020,11 @@ export class FlutterwaveService {
     const currency = String(
       params.currency || transaction?.senderCurrency || 'XAF',
     ).toUpperCase();
+
+    // Un repli vers Flutterwave n'est autorisé que si un gateway Flutterwave
+    // ACTIF existe pour la devise. Sinon on refuserait silencieusement le choix
+    // de l'admin (passerelle désactivée) en réutilisant des credentials cachés.
+    await this.requireActiveFlutterwaveGateway(currency);
 
     // `loadDbCredentials` alimente le `fwSecret` partagé utilisé par
     // `PayinService` (qui appelle directement `POST /v3/payments`).

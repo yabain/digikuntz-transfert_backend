@@ -574,11 +574,14 @@ export class PayinRouteService {
 
     try {
       const result = await this.easyTransactService.initiateTransaction({
-        amount: chargeAmount,
+        // L'API partenaire attend `amount` en chaîne (cf. appel de référence
+        // `"amount": "500"`) et `receiver_number` en plus de `sender_number`.
+        amount: String(chargeAmount),
         currency_code: currency,
         service_code: serviceCode,
         country_code: countryCode,
         sender_number: msisdn,
+        receiver_number: msisdn,
         vendor_reference: txRef,
       });
       const mappedStatus = mapEasyTransactStatusToLocal(result.status);
@@ -697,6 +700,37 @@ export class PayinRouteService {
   }
 
   /**
+   * Extrait les métadonnées diagnostiques non sensibles d'une erreur amont
+   * (code applicatif, statut HTTP, code upstream) pour les persister sur le
+   * payin et les renvoyer au client. Sans cela, un rejet générique masquait
+   * la cause réelle (4xx, liste blanche IP, validation…).
+   */
+  private errorDetailsOf(
+    error: unknown,
+  ): { code?: string; upstreamStatus?: number; upstreamCode?: string } {
+    if (!(error instanceof HttpException)) return {};
+    const response = error.getResponse();
+    if (!response || typeof response !== 'object') return {};
+    const body = response as Record<string, any>;
+    const details =
+      body.details && typeof body.details === 'object' ? body.details : {};
+    const result: {
+      code?: string;
+      upstreamStatus?: number;
+      upstreamCode?: string;
+    } = {};
+    if (typeof body.code === 'string' && body.code) result.code = body.code;
+    if (typeof details.status === 'number') {
+      result.upstreamStatus = details.status;
+    }
+    const upstreamCode = details.upstreamCode ?? body.upstreamCode;
+    if (typeof upstreamCode === 'string' && upstreamCode) {
+      result.upstreamCode = upstreamCode;
+    }
+    return result;
+  }
+
+  /**
    * Gère un échec du débit natif **après** la persistance de la transaction.
    *
    * Seul un rejet pré-charge (token OAuth / `mp/init` Orange, numéro incohérent)
@@ -727,6 +761,7 @@ export class PayinRouteService {
       params.payer.gatewayType === 'easy_transact'
         ? 'easy_transact'
         : 'native_cm';
+    const errorDetails = this.errorDetailsOf(error);
 
     try {
       await this.payinService.markChargeTerminal(
@@ -737,6 +772,7 @@ export class PayinRouteService {
           error: {
             source: params.payer.gatewayType,
             message: this.reason(error),
+            ...errorDetails,
           },
         },
       );
@@ -791,6 +827,7 @@ export class PayinRouteService {
         directCharge: {
           source: params.payer.gatewayType,
           message: this.reason(error),
+          ...errorDetails,
         },
       };
     } catch (hostedError) {

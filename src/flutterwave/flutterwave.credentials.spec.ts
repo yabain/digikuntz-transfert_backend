@@ -15,6 +15,13 @@ function buildService(overrides?: {
   payinProvider?: string;
 }) {
   const payin = {
+    generateTxRef: jest.fn((prefix = 'tx') => `${prefix}-1`),
+    createPayin: jest.fn(async (dto: any) => ({
+      status: 'pending',
+      transactionId: dto.transactionId,
+      txRef: dto.txRef,
+      redirect_url: 'https://checkout.flutterwave.com/v3/hosted/pay/test',
+    })),
     getPayinByTxRef: jest.fn().mockResolvedValue({
       provider: overrides?.payinProvider ?? 'flutterwave',
       currency: overrides?.payinCurrency ?? 'XAF',
@@ -165,5 +172,54 @@ describe('FlutterwaveService — credential loading before verification', () => 
     await service.verifyPayin('txDirect-1');
 
     expect(payin.setCredentials).not.toHaveBeenCalled();
+  });
+
+  it('refuse de créer un checkout hébergé quand Flutterwave est désactivé pour la devise', async () => {
+    const { service, payin, gatewayModel } = buildService();
+    gatewayModel.findOne.mockReturnValue({
+      exec: jest.fn().mockResolvedValue(null),
+    });
+
+    await expect(
+      service.createHostedPayinForTransaction({
+        transaction: {
+          _id: 'tx-1',
+          paymentWithTaxes: '500',
+          senderCurrency: 'XAF',
+          senderEmail: 'payer@example.com',
+          senderName: 'Payer',
+          senderContact: '237691224472',
+        },
+        currency: 'XAF',
+      }),
+    ).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({
+        code: 'FLUTTERWAVE_GATEWAY_INACTIVE',
+      }),
+    });
+
+    expect(payin.createPayin).not.toHaveBeenCalled();
+  });
+
+  it('refuse createPayin quand aucun gateway Flutterwave actif n’existe pour la devise', async () => {
+    const { service, gatewayModel, payin } = buildService();
+    gatewayModel.findOne.mockReturnValue({
+      exec: jest.fn().mockResolvedValue(null),
+    });
+
+    await expect(
+      service.createPayin(
+        { senderCurrency: 'XAF', estimation: 500 },
+        'user-1',
+      ),
+    ).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({
+        code: 'FLUTTERWAVE_GATEWAY_INACTIVE',
+      }),
+    });
+
+    expect(payin.createPayin).not.toHaveBeenCalled();
   });
 });

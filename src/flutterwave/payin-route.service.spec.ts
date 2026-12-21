@@ -896,11 +896,12 @@ describe('PayinRouteService — voie native EasyTransact', () => {
     );
     expect(easyTransactService.setCredentials).toHaveBeenCalled();
     expect(easyTransactService.initiateTransaction).toHaveBeenCalledWith({
-      amount: 5100,
+      amount: '5100',
       currency_code: 'XAF',
       service_code: 'CASH_IN',
       country_code: 'CM',
       sender_number: '237691224472',
+      receiver_number: '237691224472',
       vendor_reference: 'txNative-1',
     });
   });
@@ -970,6 +971,7 @@ describe('PayinRouteService — voie native EasyTransact', () => {
         {
           message: 'EasyTransact rejected the request',
           code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+          details: { status: 422, upstreamCode: 'VALIDATION_ERROR' },
         },
         400,
       ),
@@ -985,10 +987,54 @@ describe('PayinRouteService — voie native EasyTransact', () => {
       'txNative-1',
       'tx-1',
       'failed',
-      expect.any(Object),
+      expect.objectContaining({
+        error: expect.objectContaining({
+          source: 'easy_transact',
+          message: 'EasyTransact rejected the request',
+          code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+          upstreamStatus: 422,
+          upstreamCode: 'VALIDATION_ERROR',
+        }),
+      }),
     );
     expect(gateway.createHostedPayinForTransaction).toHaveBeenCalledTimes(1);
-    expect(result).toMatchObject({ chargeStatus: 'fallback_hosted' });
+    expect(result).toMatchObject({
+      chargeStatus: 'fallback_hosted',
+      directCharge: {
+        source: 'easy_transact',
+        code: 'EASY_TRANSACT_PRE_CHARGE_FAILED',
+        upstreamStatus: 422,
+        upstreamCode: 'VALIDATION_ERROR',
+      },
+    });
+  });
+
+  it('ne replie jamais sur une erreur d’authentification EasyTransact (403 liste blanche IP)', async () => {
+    const { service, gateway, easyTransactService, payinService } = build(
+      { NATIVE_PAYIN_ENABLED: 'true' },
+      EASY_OVERRIDES,
+    );
+    easyTransactService.initiateTransaction.mockRejectedValue(
+      new HttpException(
+        {
+          message: 'Your IP address is not whitelisted for this partner account.',
+          code: 'EASY_TRANSACT_AUTH_FAILED',
+          details: { status: 403, upstreamCode: 'UNKNOWN_ERROR' },
+        },
+        502,
+      ),
+    );
+
+    await expect(
+      service.resolve(
+        TRANSACTION,
+        { method: 'mobile_money', gatewayType: 'easy_transact', phone: '691224472' },
+        CONTEXT,
+      ),
+    ).rejects.toMatchObject({ status: 502 });
+
+    expect(payinService.markChargeTerminal).not.toHaveBeenCalled();
+    expect(gateway.createHostedPayinForTransaction).not.toHaveBeenCalled();
   });
 
   it('ne replie JAMAIS sur une erreur ambiguë (5xx) : le payin reste pending', async () => {

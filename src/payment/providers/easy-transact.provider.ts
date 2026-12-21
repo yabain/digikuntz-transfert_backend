@@ -58,11 +58,14 @@ export class EasyTransactProvider implements PaymentGateway {
       `txEt-${Date.now()}-${randomBytes(4).toString('hex')}`;
 
     const result = await this.service.initiateTransaction({
-      amount,
+      // Format attendu par l'API partenaire : montant en chaîne et
+      // `receiver_number` renseigné (cf. appel de référence `"amount": "500"`).
+      amount: String(amount),
       currency_code: currency,
       service_code: this.service.getPayinServiceCode(),
       country_code: countryCode,
       sender_number: senderNumber,
+      receiver_number: senderNumber,
       vendor_reference: String(txRef),
       ...(transactionData.networkCode
         ? { network_code: String(transactionData.networkCode) }

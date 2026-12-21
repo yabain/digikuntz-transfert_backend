@@ -54,8 +54,8 @@ requête.
 Exemple d’initiation :
 
 curl -X POST
-https://api.easy-transact.net/api/v1/partner/transactions/initiate
--H “X-API-KEY: sk_live_votre_cle”
+https://api.easy-transact.net/api/v1/partner/transactions/initiate \
+-H “X-API-KEY: sk_live_38_3-ehs3W7dyLdCdPyorbtdQE_oJDeZKuxU43QVQLAH00”
 -H “Content-Type: application/json”
 -d ‘{ “amount”: “1000”, “currency_code”: “XAF”, “service_code”:
 “CASH_IN”, “country_code”: “CM”, “sender_number”: “237691224472”,
@@ -104,10 +104,26 @@ Exemple de collecte :
 “CM”, “currency_code”: “XAF”, “sender_number”: “237612345678”, "receiver_number": "237612345678"
 “vendor_reference”: “TX-998877” }
 
+en curl on a
+curl -X POST https://api.easy-transact.net/api/v1/partner/transactions/initiate \
+  -H "X-API-KEY: sk_live_votre_cle" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "amount": "500",
+    "currency_code": "XAF",
+    "service_code": "CASH_IN",
+    "country_code": "CM",
+    "sender_number": "237673019986",
+    "receiver_number": "237673019986",
+    "vendor_reference": "ORDER-00200"
+  }'
+
+
 Exemple de réponse :
 
-{ “status”: “INITIATED”, “vendor_reference”: “TX-998877”,
-“is_fees_inclusive”: true }
+{"status":"PENDING","vendor_reference":"ORDER-00200","is_fees_inclusive":true}
+
+
 
 Cycle de vie des statuts : - INITIATED : transaction créée, pas encore
 transmise au fournisseur. - PENDING : envoyée au fournisseur, en attente
