@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
-import { ConflictException, Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import {
   createCipheriv,
   createDecipheriv,
@@ -9,18 +8,27 @@ import {
   randomBytes,
   timingSafeEqual,
 } from 'crypto';
-import { Dev } from './dev.schema';
-import * as mongoose from 'mongoose';
 
 @Injectable()
 export class CryptService {
-    private static readonly PBKDF2_ITERS = 100_000;
-    private static readonly KEY_LEN = 32;
-    private static readonly DIGEST = 'sha256';
-    private cryptKey: string = process.env.CRYPT_KEY || '';
+  private static readonly PBKDF2_ITERS = 100_000;
+  private static readonly KEY_LEN = 32;
+  private static readonly DIGEST = 'sha256';
+  private readonly logger = new Logger(CryptService.name);
+  private cryptKey: string = process.env.CRYPT_KEY || '';
+  private previousCryptKey: string = process.env.CRYPT_KEY_PREVIOUS || '';
 
-  constructor(
-  ) { }
+  constructor() {
+    if (!this.cryptKey) {
+      this.logger.error(
+        'CRYPT_KEY est absent : le chiffrement des credentials de passerelle serait non sécurisé. Renseignez CRYPT_KEY dans .env.',
+      );
+    } else if (this.cryptKey.length < 16) {
+      this.logger.warn(
+        'CRYPT_KEY est trop court (< 16 caractères) : utilisez une clé aléatoire longue.',
+      );
+    }
+  }
 
   encryptWithPassphrase(plainText: string, passphrase: string = this.cryptKey): string {
     const salt = randomBytes(16);
@@ -51,7 +59,32 @@ export class CryptService {
     ].join(':');
   }
 
-  decryptWithPassphrase(payload: string, passphrase: string = this.cryptKey): string {
+  /**
+   * Déchiffre un payload.
+   *
+   * Sans `passphrase` explicite, essaie `CRYPT_KEY` puis, en cas d'échec,
+   * `CRYPT_KEY_PREVIOUS` (rotation de clé progressive). Une fois la rotation
+   * terminée, `CRYPT_KEY_PREVIOUS` peut être retirée de l'environnement.
+   */
+  decryptWithPassphrase(payload: string, passphrase?: string): string {
+    if (passphrase !== undefined) {
+      return this.decryptWithKey(payload, passphrase);
+    }
+
+    try {
+      return this.decryptWithKey(payload, this.cryptKey);
+    } catch (error) {
+      if (
+        this.previousCryptKey &&
+        this.previousCryptKey !== this.cryptKey
+      ) {
+        return this.decryptWithKey(payload, this.previousCryptKey);
+      }
+      throw error;
+    }
+  }
+
+  private decryptWithKey(payload: string, passphrase: string): string {
     const parts = payload.split(':');
     if (parts.length !== 4) {
       throw new ConflictException('Invalid payload format');
@@ -90,5 +123,4 @@ export class CryptService {
 
     return plain.toString('utf8');
   }
-
 }

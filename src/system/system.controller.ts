@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return */
-import { Body, Controller, Get, Post, Put, Req, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Post, Put, Req, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
 import { System } from './system.schema';
 import { SystemService } from './system.service';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -18,9 +18,12 @@ export class SystemController {
   }
 
   @Post('import')
-  @ApiOperation({ summary: 'Import system data (dev only)' })
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Import system data (admin only)' })
   @ApiResponse({ status: 201, description: 'System data imported.' })
-  async import(): Promise<any> {
+  @UseGuards(AuthGuard('jwt'))
+  async import(@Req() req): Promise<any> {
+    if (req.user.isAdmin !== true) throw new ForbiddenException('Admin privileges required');
     return this.systemService.import();
   }
 
@@ -52,7 +55,7 @@ export class SystemController {
   @UseGuards(AuthGuard('jwt'))
   @UsePipes(ValidationPipe)
   async updateItems(@Body() systemData: any, @Req() req): Promise<any> {
-    if(req.user.isAdmin !== true) return 'Unauthorized';
+    if (req.user.isAdmin !== true) throw new ForbiddenException('Admin privileges required');
     return this.systemService.updateData(systemData);
   }
 
@@ -64,7 +67,7 @@ export class SystemController {
   @ApiResponse({ status: 200, description: 'Security settings returned.' })
   @UseGuards(AuthGuard('jwt'))
   async getSecuritySettings(@Req() req): Promise<any> {
-    if (req.user.isAdmin !== true) return 'Unauthorized';
+    if (req.user.isAdmin !== true) throw new ForbiddenException('Admin privileges required');
     return this.systemService.getSecuritySettings();
   }
 
@@ -93,7 +96,7 @@ export class SystemController {
   @UseGuards(AuthGuard('jwt'))
   @UsePipes(ValidationPipe)
   async updateSecuritySettings(@Body() data: any, @Req() req): Promise<any> {
-    if (req.user.isAdmin !== true) return 'Unauthorized';
+    if (req.user.isAdmin !== true) throw new ForbiddenException('Admin privileges required');
     return this.systemService.updateSecuritySettings(data);
   }
 
@@ -105,7 +108,7 @@ export class SystemController {
   @ApiResponse({ status: 200, description: 'Direct-charge config returned.' })
   @UseGuards(AuthGuard('jwt'))
   async getDirectChargeConfig(@Req() req): Promise<any> {
-    if (req.user.isAdmin !== true) return 'Unauthorized';
+    if (req.user.isAdmin !== true) throw new ForbiddenException('Admin privileges required');
     return this.systemService.getDirectChargePayinMethods();
   }
 
@@ -129,7 +132,7 @@ export class SystemController {
     @Body() data: { currency: string; operator: string; paymentMethodId: string }[],
     @Req() req,
   ): Promise<any> {
-    if (req.user.isAdmin !== true) return 'Unauthorized';
+    if (req.user.isAdmin !== true) throw new ForbiddenException('Admin privileges required');
     return this.systemService.updateDirectChargePayinMethods(data);
   }
 }

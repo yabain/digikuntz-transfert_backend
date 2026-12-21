@@ -17,48 +17,76 @@ export class SmtpService {
     private readonly cryptService: CryptService,
   ) {}
 
-  async getSmtpData(): Promise<any> {
+  /**
+   * Charge et déchiffre les credentials SMTP pour usage interne uniquement
+   * (envoi d'emails). Ne jamais renvoyer le résultat tel quel à un client.
+   */
+  private async loadDecryptedSmtp(): Promise<any | null> {
     const data = await this.smtpModel.find({});
     if (!data || data.length === 0) return null;
     const doc = data[0].toObject();
     if (doc.smtpUser) {
       try {
         doc.smtpUser = this.cryptService.decryptWithPassphrase(doc.smtpUser);
-      } catch (e) {
-        doc.smtpUser = doc.smtpUser;
+      } catch {
+        // valeur historique non chiffrée : on la conserve telle quelle
       }
     }
     if (doc.smtpPassword) {
       try {
         doc.smtpPassword = this.cryptService.decryptWithPassphrase(doc.smtpPassword);
-      } catch (e) {
-        doc.smtpPassword = doc.smtpPassword;
+      } catch {
+        // valeur historique non chiffrée : on la conserve telle quelle
       }
     }
     return doc;
   }
 
-  async getSmtpDataAndUpdate(): Promise<any> {
-    const mailSmtp = await this.getSmtpData();
-    let newMailSmtp: any;
-    if (!mailSmtp) {
-      newMailSmtp = await this.resetSmtp();
-    } else newMailSmtp = mailSmtp;
-
-    return newMailSmtp;
+  /**
+   * Vue administrateur : le mot de passe SMTP n'est JAMAIS renvoyé au
+   * navigateur. Seul `hasSmtpPassword` indique qu'il est déjà configuré.
+   */
+  async getSmtpData(): Promise<any> {
+    const doc = await this.loadDecryptedSmtp();
+    if (!doc) return null;
+    const safe: any = { ...doc };
+    delete safe.smtpPassword;
+    safe.hasSmtpPassword = !!doc.smtpPassword;
+    return safe;
   }
 
-  async updateSmtpData(data: any): Promise<any>{
+  async getSmtpDataAndUpdate(): Promise<any> {
+    let mailSmtp = await this.loadDecryptedSmtp();
+    if (!mailSmtp) {
+      await this.resetSmtp();
+      mailSmtp = await this.loadDecryptedSmtp();
+    }
+    return mailSmtp;
+  }
+
+  async updateSmtpData(data: any): Promise<any> {
     const smtp: any = await this.smtpModel.find({});
-    const payload = { ...data };
+    const payload: any = { ...data };
+
+    // Ne jamais écraser un secret existant avec un champ laissé vide
+    // (l'interface ne reçoit plus le mot de passe, elle renvoie donc '').
     if (payload.smtpUser) {
       payload.smtpUser = this.cryptService.encryptWithPassphrase(payload.smtpUser);
+    } else {
+      delete payload.smtpUser;
     }
     if (payload.smtpPassword) {
       payload.smtpPassword = this.cryptService.encryptWithPassphrase(payload.smtpPassword);
+    } else {
+      delete payload.smtpPassword;
     }
+
     if (smtp.length > 0) {
-      await this.smtpModel.findByIdAndUpdate({ _id: smtp[0]._id }, payload);
+      await this.smtpModel.findByIdAndUpdate(
+        smtp[0]._id,
+        { $set: payload },
+        { new: true },
+      );
     } else {
       await this.smtpModel.create(payload);
     }
@@ -76,13 +104,7 @@ export class SmtpService {
       emailForAlert: this.configService.get<string>('ALERT_EMAIL'),
       status: true,
     };
-    const payload: any = { ...data };
-    if (payload.smtpUser) {
-      payload.smtpUser = this.cryptService.encryptWithPassphrase(payload.smtpUser);
-    }
-    if (payload.smtpPassword) {
-      payload.smtpPassword = this.cryptService.encryptWithPassphrase(payload.smtpPassword);
-    }
-    return this.updateSmtpData(payload);
+    // updateSmtpData chiffre lui-même user/password : ne pas chiffrer deux fois.
+    return this.updateSmtpData(data);
   }
 }

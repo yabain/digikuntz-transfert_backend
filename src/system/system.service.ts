@@ -14,11 +14,25 @@ export class SystemService {
   ) { }
 
   /**
-   * Retrieve system data.
+   * Champs de configuration qui ne doivent jamais sortir par les endpoints
+   * publics `/system` et `/system/systemData`.
+   *
+   * - `paymentGatwayAPIKey` : ancienne clé API de paiement (si renseignée).
+   * - `encryptedGoogleClientId` : exposé uniquement via
+   *   `/system/security/public` pour la page de connexion.
+   */
+  private static readonly PUBLIC_EXCLUDED_FIELDS =
+    '-paymentGatwayAPIKey -encryptedGoogleClientId';
+
+  /**
+   * Retrieve system data (projection publique, sans champs sensibles).
    * @returns A promise that resolves to the system data.
    */
   async getData(): Promise<any> {
-    return await this.systemModel.find();
+    return await this.systemModel
+      .find()
+      .select(SystemService.PUBLIC_EXCLUDED_FIELDS)
+      .lean();
   }
 
   async import(): Promise<any> {
@@ -81,6 +95,12 @@ export class SystemService {
       ),
     );
 
+    // Ne jamais effacer une clé API déjà enregistrée avec un champ laissé vide
+    // (l'interface ne reçoit plus la valeur, elle ne peut donc renvoyer que '').
+    if (!patchData.paymentGatwayAPIKey) {
+      delete patchData.paymentGatwayAPIKey;
+    }
+
     if (Object.keys(patchData).length === 0) {
       throw new NotFoundException('No valid settings fields provided');
     }
@@ -103,7 +123,12 @@ export class SystemService {
         throw new NotFoundException('User settings not found');
       }
 
-      return data;
+      // Défense en profondeur : même pour un admin, ne pas renvoyer les
+      // champs sensibles dans la réponse de mise à jour.
+      const safeData: Record<string, any> = { ...(data as any) };
+      delete safeData.paymentGatwayAPIKey;
+      delete safeData.encryptedGoogleClientId;
+      return safeData;
     } catch (error: any) {
       if (error instanceof NotFoundException) {
         throw error;
@@ -181,9 +206,6 @@ export class SystemService {
   }
 
   // ===== Security settings =====
-  private static readonly GOOGLE_CRYPT_KEY =
-    process.env.CRYPT_KEY || 'digikuntz-google-client-id-key';
-
   async getSecuritySettings(): Promise<any> {
     const res = await this.systemModel.findOne().lean();
     if (!res) return this.getDefaultSecuritySettings();
@@ -202,7 +224,6 @@ export class SystemService {
       try {
         googleClientId = this.cryptService.decryptWithPassphrase(
           res.encryptedGoogleClientId,
-          SystemService.GOOGLE_CRYPT_KEY,
         );
       } catch {
         googleClientId = '';
@@ -218,9 +239,24 @@ export class SystemService {
   async getPublicSecuritySettings(): Promise<any> {
     const res = await this.systemModel.findOne().lean();
     if (!res) return this.getDefaultSecuritySettings();
+    let googleClientId = '';
+    if (res.encryptedGoogleClientId) {
+      try {
+        googleClientId = this.cryptService.decryptWithPassphrase(
+          res.encryptedGoogleClientId,
+        );
+      } catch {
+        googleClientId = '';
+      }
+    }
     return {
       twoFactorEnabled: res.twoFactorEnabled ?? true,
       googleLoginEnabled: res.googleLoginEnabled ?? true,
+      // Le Client ID OAuth Google est public (présent dans le navigateur) :
+      // on le renvoie en clair pour que le front n'ait plus besoin de la clé
+      // de chiffrement serveur. `encryptedGoogleClientId` reste exposé pour
+      // compatibilité avec les anciens bundles front.
+      googleClientId,
       encryptedGoogleClientId: res.encryptedGoogleClientId || '',
     };
   }
@@ -230,6 +266,7 @@ export class SystemService {
       twoFactorEnabled: true,
       googleLoginEnabled: true,
       hasGoogleClientId: false,
+      googleClientId: '',
     };
   }
 
@@ -257,7 +294,6 @@ export class SystemService {
     if (data.googleClientId !== undefined && data.googleClientId.trim() !== '') {
       patchData.encryptedGoogleClientId = this.cryptService.encryptWithPassphrase(
         data.googleClientId.trim(),
-        SystemService.GOOGLE_CRYPT_KEY,
       );
     }
 

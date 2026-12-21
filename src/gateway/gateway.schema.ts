@@ -84,3 +84,16 @@ export class Gateway extends Document {
 }
 
 export const GatewaySchema = SchemaFactory.createForClass(Gateway);
+
+/**
+ * Défense en profondeur : même si un contrôleur renvoie un document passerelle
+ * brut (ou si un `res.json(gateway)` est ajouté plus tard), la sérialisation
+ * JSON ne contient jamais `credentials`. Les services internes continuent
+ * d'utiliser `toObject()` pour déchiffrer les clés côté serveur.
+ */
+GatewaySchema.set('toJSON', {
+  transform: (_doc, ret: Record<string, any>) => {
+    delete ret.credentials;
+    return ret;
+  },
+});

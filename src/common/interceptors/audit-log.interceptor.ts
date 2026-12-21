@@ -3,16 +3,52 @@ import { Observable, tap } from 'rxjs';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 
 const MUTATING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
-const SENSITIVE_FIELDS = new Set([
-  'password', 'newPassword', 'currentPassword', 'passwordHash',
-  'token', 'accessToken', 'refreshToken', 'idToken',
-  'credential', 'apiKey', 'secret',
+/**
+ * Clés dont la valeur ne doit jamais être persistée dans l'audit log.
+ *
+ * La comparaison est normalisée (casse, `-`, `_`, espaces retirés) et complétée
+ * par un motif : les credentials de passerelle (`credentials`,
+ * `FLUTTERWAVE_SECRET_KEY`, `ORANGE_PIN`, `smtpPassword`, `challengeToken`…)
+ * n'ont pas tous la même forme, une simple liste exacte laissait fuiter des
+ * secrets en clair dans la collection `auditlogs`.
+ */
+const SENSITIVE_KEYS = new Set([
+  'password',
+  'newpassword',
+  'currentpassword',
+  'passwordhash',
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'challengetoken',
+  'paytoken',
+  'credential',
+  'credentials',
+  'apikey',
+  'secret',
+  'clientsecret',
+  'pin',
+  'passphrase',
+  'authorization',
+  'signature',
+  'hmac',
 ]);
+
+const SENSITIVE_KEY_PATTERN =
+  /(password|passphrase|secret|token|credential|authorization|apikey|privatekey|encryptionkey|primarykey|secondarykey|secretkey|accesskey|authkey|signature|hmac|pin)$/i;
 
 const SKIP_LOG_PATTERNS: RegExp[] = [
   /\/auth\/logout\b/i,
   /\/auth\/reset-password\b/i,
   /\/auth\/change-password\b/i,
+  // Les corps de ces endpoints contiennent un mot de passe ou un jeton
+  // d'authentification : on ne les journalise pas du tout.
+  /\/auth\/signin\b/i,
+  /\/auth\/signup\b/i,
+  /\/auth\/google\b/i,
+  /\/auth\/verify-2fa\b/i,
+  /\/auth\/verify-token\b/i,
   /\/tracking\/visit\b/i,
 ];
 
@@ -132,10 +168,17 @@ export class AuditLogInterceptor implements NestInterceptor {
     if (value === null || value === undefined) return value;
     if (Array.isArray(value)) return value.map((v) => this.sanitize(v));
     if (typeof value !== 'object') return value;
+    if (
+      value instanceof Date ||
+      Buffer.isBuffer(value) ||
+      typeof value._bsontype === 'string'
+    ) {
+      return value;
+    }
 
     const out: Record<string, any> = {};
     for (const [key, val] of Object.entries(value)) {
-      if (SENSITIVE_FIELDS.has(key)) {
+      if (this.isSensitiveKey(key)) {
         out[key] = '[REDACTED]';
       } else if (typeof val === 'object') {
         out[key] = this.sanitize(val);
@@ -144,6 +187,12 @@ export class AuditLogInterceptor implements NestInterceptor {
       }
     }
     return out;
+  }
+
+  /** Vrai si la clé porte un secret (normalisée et/ou motif de suffixe). */
+  private isSensitiveKey(key: string): boolean {
+    const normalized = String(key).replace(/[-_\s]/g, '').toLowerCase();
+    return SENSITIVE_KEYS.has(normalized) || SENSITIVE_KEY_PATTERN.test(normalized);
   }
 
   private summarizeResponse(response: any): Record<string, any> | undefined {

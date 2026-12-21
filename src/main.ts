@@ -221,14 +221,18 @@ async function bootstrap() {
   app.use(helmet(helmetOptions));
 
   // Limite de taille des corps de requête JSON (anti-DoS)
-  // Capture du corps brut JSON pour les webhooks à signature HMAC
-  // (EasyTransact : HMAC sur `rawBody + timestamp`). Le parsing reste
-  // inchangé ; on ajoute seulement `req.rawBody` (Buffer) avant complétion.
+  // Capture du corps brut JSON UNIQUEMENT pour les webhooks à signature HMAC
+  // (EasyTransact : HMAC sur `rawBody + timestamp`). On ne conserve pas le
+  // corps brut des autres requêtes : `POST/PUT /gateways` contient les
+  // credentials en clair, inutile de les garder en mémoire au-delà du parsing.
   app.use(
     express.json({
       limit: '1mb',
       verify: (req: any, _res, buf) => {
-        req.rawBody = Buffer.from(buf);
+        const path = String(req.originalUrl || req.url || '').split('?')[0];
+        if (path.endsWith('/easy-transact/webhook')) {
+          req.rawBody = Buffer.from(buf);
+        }
       },
     }),
   );

@@ -11,6 +11,7 @@ import {
   UseInterceptors,
   UploadedFile,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -29,18 +30,16 @@ export class GatewayController {
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'))
   async create(@Body() dto: CreateGatewayDto, @Req() req): Promise<any> {
-    if (!req.user.isAdmin) return 'Unauthorized';
+    if (!req.user.isAdmin) throw new ForbiddenException('Admin privileges required');
     return this.gatewayService.create(dto);
   }
 
   @Get()
-  // SÉCURITÉ : `GatewayService.findAll()` renvoie les credentials DÉCHIFFRÉS
-  // (clé secrète + hash de webhook) et, pour les passerelles M-Pesa, le
-  // `balance` encaissé. L'accès est donc authentifié : seuls les appels
-  // authentifiés sont servis, et un non-administrateur ne reçoit qu'une
-  // projection publique (voir `scrubGateway`). Les pages de paiement publiques
-  // d'une facture lisent, elles, `/payment-methods` (liste de méthodes
-  // affichables), pas cet endpoint.
+  // SÉCURITÉ : `GatewayService.findAll()` ne renvoie JAMAIS les credentials
+  // déchiffrés (ni chiffrés) — seulement `hasCredentials` et la liste des clés
+  // configurées. Un non-administrateur reçoit en plus une projection réduite
+  // (sans `configuredCredentialKeys` ni trésorerie M-Pesa). Les pages de
+  // paiement publiques d'une facture lisent, elles, `/payment-methods`.
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'))
   async findAll(@Req() req: unknown): Promise<any> {
@@ -117,9 +116,10 @@ export class GatewayController {
     const source = gateway as Record<string, unknown>;
     const credentials = source.credentials;
     const hasCredentials =
-      credentials !== null &&
-      typeof credentials === 'object' &&
-      Object.keys(credentials).length > 0;
+      source.hasCredentials === true ||
+      (credentials !== null &&
+        typeof credentials === 'object' &&
+        Object.keys(credentials).length > 0);
 
     return {
       _id: source._id,
@@ -142,7 +142,7 @@ export class GatewayController {
     @Body() dto: UpdateGatewayDto,
     @Req() req,
   ): Promise<any> {
-    if (!req.user.isAdmin) return 'Unauthorized';
+    if (!req.user.isAdmin) throw new ForbiddenException('Admin privileges required');
     return this.gatewayService.update(id, dto);
   }
 
@@ -150,7 +150,7 @@ export class GatewayController {
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'))
   async remove(@Param('id') id: string, @Req() req): Promise<any> {
-    if (!req.user.isAdmin) return 'Unauthorized';
+    if (!req.user.isAdmin) throw new ForbiddenException('Admin privileges required');
     await this.gatewayService.remove(id);
     return { message: 'Gateway deleted successfully' };
   }
@@ -160,7 +160,7 @@ export class GatewayController {
   @UseGuards(AuthGuard('jwt'))
   @UseInterceptors(FileInterceptor('image', multerConfigForGateway))
   async uploadImage(@UploadedFile() file: Express.Multer.File, @Req() req): Promise<any> {
-    if (!req.user.isAdmin) return 'Unauthorized';
+    if (!req.user.isAdmin) throw new ForbiddenException('Admin privileges required');
     if (!file) throw new BadRequestException('No file uploaded');
     return { imageUrl: generateFileUrl(file.filename) };
   }

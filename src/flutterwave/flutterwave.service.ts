@@ -17,6 +17,7 @@ import {
   Inject,
   forwardRef,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
 import { InjectModel } from '@nestjs/mongoose';
@@ -283,13 +284,9 @@ export class FlutterwaveService {
       periode?: number;
     },
   ) {
-    const defaultDate = this.getDateRangeLastMonth(query?.periode || 1);
-
-    const params: any = {};
-    params.page = query?.page || 1;
-    if (query?.status) params.status = query?.status; //  successful | failed | pending
-    params.from = query?.from || defaultDate.from;
-    params.to = query?.to || defaultDate.to;
+    const defaultDate = this.getDateRangeLastMonth(Number(query?.periode) || 1);
+    const from = query?.from || defaultDate.from;
+    const to = query?.to || defaultDate.to;
 
     let headers;
     if (countryWallet == 'CM') {
@@ -300,8 +297,29 @@ export class FlutterwaveService {
       headers = this.authHeaderNGN();
     }
 
+    const windows = this.buildPayinWindows(from, to);
     const url = `${this.fwBaseUrlV3}/transactions`;
     try {
+      // Flutterwave /v3/transactions refuse les plages de plus de 31 jours
+      // ("Date range cannot exceed 31 days."). Pour les filtres 6/12/24 mois,
+      // on découpe la période en fenêtres <= 31 jours puis on fusionne,
+      // déduplique, trie et pagine côté serveur.
+      if (windows.length > 1) {
+        return await this.listAggregatedPayinTransactions(
+          countryWallet,
+          headers,
+          windows,
+          query?.status,
+          Number(query?.page) || 1,
+        );
+      }
+
+      const params: any = {};
+      params.page = Number(query?.page) || 1;
+      if (query?.status) params.status = query?.status; //  successful | failed | pending
+      params.from = from;
+      params.to = to;
+
       const res = await firstValueFrom(this.http.get(url, { headers, params }));
       return res.data;
     } catch (err: any) {
@@ -317,6 +335,202 @@ export class FlutterwaveService {
       );
       throw new HttpException(parsed.payload, parsed.statusCode);
     }
+  }
+
+  private static readonly PAYIN_MAX_RANGE_DAYS = 31;
+  private static readonly PAYIN_PER_PAGE = 100;
+  private static readonly PAYIN_MAX_PAGES_PER_WINDOW = 20;
+  private static readonly PAYIN_PAGE_SIZE = 10;
+  private static readonly PAYIN_AGGREGATE_CACHE_TTL_MS = 15_000;
+  private payinAggregateCache = new Map<
+    string,
+    { expiresAt: number; items: any[] }
+  >();
+
+  private parseDateOnly(value: string): Date | null {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return null;
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  private formatDateOnly(date: Date): string {
+    return date.toISOString().split('T')[0];
+  }
+
+  /**
+   * Découpe [from, to] en fenêtres dont l'écart de dates est <= 31 jours.
+   * Si les dates sont invalides ou inversées, on renvoie une seule fenêtre
+   * pour laisser Flutterwave retourner son erreur (sanitizée plus haut).
+   */
+  private buildPayinWindows(
+    from: string,
+    to: string,
+  ): Array<{ from: string; to: string }> {
+    const start = this.parseDateOnly(from);
+    const end = this.parseDateOnly(to);
+    if (!start || !end || start > end) return [{ from, to }];
+
+    const windows: Array<{ from: string; to: string }> = [];
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const windowEnd = new Date(cursor);
+      windowEnd.setUTCDate(
+        windowEnd.getUTCDate() + FlutterwaveService.PAYIN_MAX_RANGE_DAYS,
+      );
+      if (windowEnd > end) windowEnd.setTime(end.getTime());
+      windows.push({
+        from: this.formatDateOnly(cursor),
+        to: this.formatDateOnly(windowEnd),
+      });
+      cursor.setTime(windowEnd.getTime());
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+    return windows;
+  }
+
+  private payinAggregateCacheKey(
+    countryWallet: string,
+    from: string,
+    to: string,
+    status?: string,
+  ): string {
+    const secretHash = createHash('sha256')
+      .update(String(this.fwSecret || ''))
+      .digest('hex');
+    return [secretHash, countryWallet, from, to, status || ''].join('|');
+  }
+
+  private async mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    mapper: (item: T) => Promise<R>,
+  ): Promise<R[]> {
+    const results: R[] = new Array(items.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < items.length) {
+        const current = nextIndex++;
+        results[current] = await mapper(items[current]);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+    );
+    return results;
+  }
+
+  private async fetchPayinWindow(
+    headers: any,
+    window: { from: string; to: string },
+    status?: string,
+  ): Promise<any[]> {
+    const items: any[] = [];
+    let page = 1;
+    let totalPages = 1;
+
+    do {
+      const params: any = {
+        page,
+        per_page: FlutterwaveService.PAYIN_PER_PAGE,
+        from: window.from,
+        to: window.to,
+      };
+      if (status) params.status = status;
+      const res = await firstValueFrom(
+        this.http.get(`${this.fwBaseUrlV3}/transactions`, { headers, params }),
+      );
+      const payload = res?.data;
+      const data = Array.isArray(payload?.data) ? payload.data : [];
+      if (data.length === 0) break;
+      items.push(...data);
+      totalPages = Math.max(
+        1,
+        Number(payload?.meta?.page_info?.total_pages) || 1,
+      );
+      page += 1;
+    } while (
+      page <= totalPages &&
+      page <= FlutterwaveService.PAYIN_MAX_PAGES_PER_WINDOW
+    );
+
+    if (totalPages > FlutterwaveService.PAYIN_MAX_PAGES_PER_WINDOW) {
+      this.logger.warn(
+        `Payin window ${window.from}..${window.to}: ${totalPages} pages, ` +
+          `plafonné à ${FlutterwaveService.PAYIN_MAX_PAGES_PER_WINDOW} pages`,
+      );
+    }
+    return items;
+  }
+
+  private async listAggregatedPayinTransactions(
+    countryWallet: string,
+    headers: any,
+    windows: Array<{ from: string; to: string }>,
+    status: string | undefined,
+    page: number,
+  ) {
+    const rangeFrom = windows[0].from;
+    const rangeTo = windows[windows.length - 1].to;
+    const cacheKey = this.payinAggregateCacheKey(
+      countryWallet,
+      rangeFrom,
+      rangeTo,
+      status,
+    );
+    const now = Date.now();
+    const cached = this.payinAggregateCache.get(cacheKey);
+    let items: any[];
+
+    if (cached && cached.expiresAt > now) {
+      items = cached.items;
+    } else {
+      const chunks = await this.mapWithConcurrency(windows, 4, (window) =>
+        this.fetchPayinWindow(headers, window, status),
+      );
+      const byId = new Map<string, any>();
+      chunks.flat().forEach((tx, index) => {
+        const key =
+          tx?.id !== undefined && tx?.id !== null
+            ? `id:${String(tx.id)}`
+            : `fallback:${tx?.tx_ref || ''}|${tx?.created_at || ''}|${tx?.amount || ''}|${index}`;
+        if (!byId.has(key)) byId.set(key, tx);
+      });
+      items = Array.from(byId.values()).sort((a, b) => {
+        const ta = new Date(a?.created_at || 0).getTime() || 0;
+        const tb = new Date(b?.created_at || 0).getTime() || 0;
+        return tb - ta;
+      });
+      this.payinAggregateCache.set(cacheKey, {
+        expiresAt: now + FlutterwaveService.PAYIN_AGGREGATE_CACHE_TTL_MS,
+        items,
+      });
+      if (this.payinAggregateCache.size > 50) {
+        for (const [key, entry] of this.payinAggregateCache) {
+          if (entry.expiresAt <= now) this.payinAggregateCache.delete(key);
+        }
+      }
+    }
+
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const start = (safePage - 1) * FlutterwaveService.PAYIN_PAGE_SIZE;
+    const data = items.slice(start, start + FlutterwaveService.PAYIN_PAGE_SIZE);
+    const total = items.length;
+    const totalPages = Math.max(
+      1,
+      Math.ceil(total / FlutterwaveService.PAYIN_PAGE_SIZE),
+    );
+    return {
+      status: 'success',
+      message: 'Transactions fetched',
+      data,
+      meta: {
+        page_info: {
+          total,
+          current_page: safePage,
+          total_pages: totalPages,
+        },
+      },
+    };
   }
 
   async listPayoutTransactions(
