@@ -569,6 +569,12 @@ export class InvoiceService {
     const taxRateOverride = payinMethod
       ? this.paymentMethodRate(payinMethod)
       : undefined;
+    const payinGateway: any = payinMethod?.gatewayId;
+    const payinGatewayId = payinGateway?._id
+      ? String(payinGateway._id)
+      : payinGateway
+        ? String(payinGateway)
+        : undefined;
 
     // Revendication ATOMIQUE avant toute charge.
     //
@@ -627,6 +633,7 @@ export class InvoiceService {
       receiverContact: owner?.phone || '',
       raisonForTransfer: `Invoice ${String(invoice._id)}`,
       redirectUrl: payer.redirectUrl,
+      gatewayId: payinGatewayId,
       status: 'transaction_payin_pending',
     };
 
@@ -926,9 +933,15 @@ export class InvoiceService {
   }
 
   /** Type de passerelle native d'une méthode, ou `undefined`. */
-  private nativeGatewayTypeOf(method: any): 'orange_cm' | 'mtn_cm' | undefined {
+  private nativeGatewayTypeOf(
+    method: any,
+  ): 'orange_cm' | 'mtn_cm' | 'easy_transact' | undefined {
     const type = method?.gatewayId?.type;
-    return type === 'orange_cm' || type === 'mtn_cm' ? type : undefined;
+    return type === 'orange_cm' ||
+      type === 'mtn_cm' ||
+      type === 'easy_transact'
+      ? type
+      : undefined;
   }
 
   async getPaymentMetaForUser(

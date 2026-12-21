@@ -8,11 +8,14 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import mongoose from 'mongoose';
 import { readChargeOutcome } from 'src/flutterwave/mobile-money-charge.builder';
+import { resolveMobileMoneyNetwork } from 'src/flutterwave/mobile-money-network.util';
 import { PayinRouteService } from 'src/flutterwave/payin-route.service';
 import { TransactionType, TStatus } from 'src/transaction/transaction.schema';
-import { GATEWAY_CURRENCIES } from 'src/gateway/gateway.schema';
+import { GATEWAY_CURRENCIES, Gateway } from 'src/gateway/gateway.schema';
 import { UserService } from 'src/user/user.service';
 import { BalanceService } from 'src/balance/balance.service';
+import { SystemService } from 'src/system/system.service';
+import { PaymentMethodService } from 'src/payment-method/payment-method.service';
 import { CreatePaymentRequestDto } from './create-payment-request.dto';
 import {
   PaymentRequest,
@@ -35,7 +38,152 @@ export class PaymentRequestService {
     // La voie d'encaissement (directe / hébergée) n'est plus décidée ici : voir
     // `PayinRouteService`.
     private readonly payinRoute: PayinRouteService,
+    @InjectModel(Gateway.name)
+    private readonly gatewayModel: mongoose.Model<any>,
+    private readonly systemService: SystemService,
+    private readonly paymentMethodService: PaymentMethodService,
   ) {}
+
+  /**
+   * Résout la cible d'une charge directe mobile money.
+   *
+   * La table admin `directChargePayinMethods` est la source de vérité pour
+   * choisir la méthode (et donc la passerelle) d'un couple (devise, opérateur).
+   * Sans cette résolution, la charge partait toujours vers Flutterwave alors
+   * que la méthode configurée pointait vers EasyTransact.
+   */
+  private async resolveDirectChargeTarget(
+    currency: string,
+    phone: string,
+    networkHint: string | undefined,
+    requestedGatewayId: string | undefined,
+    countryHint: string | undefined,
+  ): Promise<{
+    gatewayType?: 'orange_cm' | 'mtn_cm' | 'easy_transact';
+    gatewayId?: string;
+    network?: string;
+    country?: string;
+  }> {
+    let resolvedNetwork: string | undefined;
+    let resolvedCountry: string | undefined;
+    try {
+      const resolved = resolveMobileMoneyNetwork({
+        phone,
+        currency,
+        country: countryHint,
+        network: networkHint,
+      });
+      resolvedNetwork = resolved.network;
+      resolvedCountry = resolved.country;
+    } catch {
+      // Numéro incomplet ou devise non couverte : on laisse la validation
+      // explicite à `PayinRouteService`, comme avant.
+    }
+
+    if (resolvedNetwork) {
+      const rows = await this.systemService.getDirectChargePayinMethods();
+      const row = (rows || []).find(
+        (r) =>
+          String(r.currency || '').toUpperCase() === currency &&
+          String(r.operator || '').toUpperCase() ===
+            resolvedNetwork!.toUpperCase(),
+      );
+
+      if (row?.paymentMethodId) {
+        let method: any;
+        try {
+          method = await this.paymentMethodService.findById(
+            String(row.paymentMethodId),
+          );
+        } catch (error) {
+          if (error instanceof NotFoundException) {
+            throw new BadRequestException({
+              message: `Configured default payin method for ${currency}/${resolvedNetwork} was not found`,
+              code: 'CONFIGURED_METHOD_NOT_FOUND',
+            });
+          }
+          throw error;
+        }
+
+        if (!method || method.statusPayin !== true) {
+          throw new BadRequestException({
+            message: `Configured default payin method for ${currency}/${resolvedNetwork} is not active for payin`,
+            code: 'CONFIGURED_METHOD_DISABLED',
+          });
+        }
+        if (String(method.currency || '').toUpperCase() !== currency) {
+          throw new BadRequestException({
+            message: `Configured default payin method for ${currency}/${resolvedNetwork} uses currency ${method.currency}`,
+            code: 'CONFIGURED_METHOD_CURRENCY_MISMATCH',
+          });
+        }
+
+        const gw: any = method.gatewayId;
+        const gatewayId = gw?._id ? String(gw._id) : gw ? String(gw) : undefined;
+        const gatewayType = String(gw?.type || '').toLowerCase();
+        const supported = [
+          'flutterwave',
+          'orange_cm',
+          'mtn_cm',
+          'easy_transact',
+        ];
+        if (!gatewayId || !supported.includes(gatewayType)) {
+          throw new BadRequestException({
+            message: `Configured default payin method for ${currency}/${resolvedNetwork} has an unsupported gateway`,
+            code: 'CONFIGURED_METHOD_UNSUPPORTED_GATEWAY',
+          });
+        }
+        if (gw && gw.isActive === false) {
+          throw new BadRequestException({
+            message: `Configured default payin method for ${currency}/${resolvedNetwork} points to an inactive gateway`,
+            code: 'CONFIGURED_METHOD_GATEWAY_INACTIVE',
+          });
+        }
+
+        return {
+          gatewayType:
+            gatewayType === 'flutterwave'
+              ? undefined
+              : (gatewayType as 'orange_cm' | 'mtn_cm' | 'easy_transact'),
+          gatewayId,
+          network: resolvedNetwork,
+          country: resolvedCountry,
+        };
+      }
+    }
+
+    // Aucune méthode par défaut configurée pour ce couple : on respecte la
+    // passerelle sélectionnée sur la page, après validation devise/activité.
+    if (
+      requestedGatewayId &&
+      mongoose.Types.ObjectId.isValid(requestedGatewayId)
+    ) {
+      const gateway: any = await this.gatewayModel
+        .findById(requestedGatewayId)
+        .lean()
+        .exec();
+      if (
+        gateway &&
+        gateway.isActive !== false &&
+        String(gateway.currency || '').toUpperCase() === currency
+      ) {
+        const gatewayType = String(gateway.type || '').toLowerCase();
+        return {
+          gatewayType:
+            gatewayType === 'orange_cm' ||
+            gatewayType === 'mtn_cm' ||
+            gatewayType === 'easy_transact'
+              ? (gatewayType as 'orange_cm' | 'mtn_cm' | 'easy_transact')
+              : undefined,
+          gatewayId: String(gateway._id),
+          network: resolvedNetwork,
+          country: resolvedCountry,
+        };
+      }
+    }
+
+    return { network: resolvedNetwork, country: resolvedCountry };
+  }
 
   private getPagination(query: any) {
     const page = Number(query?.page) > 0 ? Number(query.page) : 1;
@@ -112,6 +260,21 @@ export class PaymentRequestService {
         : this.normalizePhoneForDisplay(data.mobile_money?.phone);
     const senderName =
       data.email?.split('@')?.[0] || 'Payment Request Customer';
+    const directTarget =
+      data.paymentMethod === 'mobile_money'
+        ? await this.resolveDirectChargeTarget(
+            currency,
+            senderPhone,
+            data.network || data.mobile_money?.provider,
+            data.gatewayId,
+            currentUser?.countryId?.iso2,
+          )
+        : {
+            gatewayId: undefined,
+            gatewayType: undefined,
+            network: undefined,
+            country: currentUser?.countryId?.iso2 as string | undefined,
+          };
     const transactionData = {
       estimation: Number(data.amount),
       transactionRef: this.generateId(),
@@ -136,7 +299,10 @@ export class PaymentRequestService {
       receiverMobileAccountNumber: senderPhone,
       bankAccountNumber: senderPhone,
       bankCode: (data.mobile_money?.provider || '').toUpperCase(),
-      gatewayId: data.gatewayId || undefined,
+      gatewayId:
+        data.paymentMethod === 'mobile_money'
+          ? directTarget.gatewayId
+          : data.gatewayId || undefined,
       transactionType: TransactionType.PAYMENTREQUEST,
       status: 'transaction_payin_pending',
       userId,
@@ -157,7 +323,10 @@ export class PaymentRequestService {
         name: senderName,
         // `mobile_money.provider` is only a hint; the phone number wins whenever
         // its prefix can be resolved.
-        network: data.network || data.mobile_money?.provider,
+        network:
+          data.network || directTarget.network || data.mobile_money?.provider,
+        country: directTarget.country || currentUser?.countryId?.iso2,
+        gatewayType: directTarget.gatewayType,
         deviceFingerprint: data.deviceFingerprint,
         clientIp,
       },

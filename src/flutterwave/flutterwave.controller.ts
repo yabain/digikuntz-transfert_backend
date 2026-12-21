@@ -73,6 +73,11 @@ export class FlutterwaveController {
     let gateway;
     if (gatewayId) {
       gateway = await this.gatewayModel.findById(gatewayId).exec();
+      if (gateway && String(gateway.type).toLowerCase() !== 'flutterwave') {
+        throw new BadRequestException(
+          'gatewayId must reference a Flutterwave gateway',
+        );
+      }
     } else if (currency) {
       gateway = await this.gatewayModel.findOne({ type: 'flutterwave', currency, isActive: true }).exec();
     } else if (countryWallet) {

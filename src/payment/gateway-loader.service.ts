@@ -29,16 +29,27 @@ export class GatewayLoaderService {
     private cryptService: CryptService,
   ) {}
 
-  async getConfig(currency: string): Promise<GatewayConfig> {
-    if (this.cache.has(currency)) {
-      return this.cache.get(currency)!;
+  async getConfig(
+    currency: string,
+    type?: string,
+  ): Promise<GatewayConfig> {
+    const cacheKey = this.cacheKey(currency, type);
+    if (this.cache.has(cacheKey)) {
+      return this.cache.get(cacheKey)!;
     }
-    return this.loadAndCache(currency);
+    return this.loadAndCache(currency, type);
   }
 
-  async reloadConfig(currency: string): Promise<GatewayConfig> {
-    this.cache.delete(currency);
-    return this.loadAndCache(currency);
+  async reloadConfig(
+    currency: string,
+    type?: string,
+  ): Promise<GatewayConfig> {
+    this.cache.delete(this.cacheKey(currency, type));
+    return this.loadAndCache(currency, type);
+  }
+
+  private cacheKey(currency: string, type?: string): string {
+    return type ? `${type.toLowerCase()}:${currency}` : currency;
   }
 
   async loadAllConfigs(): Promise<Map<string, GatewayConfig>> {
@@ -62,14 +73,21 @@ export class GatewayLoaderService {
     return this.cache;
   }
 
-  private async loadAndCache(currency: string): Promise<GatewayConfig> {
-    const gateways = await this.gatewayModel.find({ currency }).exec();
+  private async loadAndCache(
+    currency: string,
+    type?: string,
+  ): Promise<GatewayConfig> {
+    const filter: Record<string, any> = { currency };
+    if (type) filter.type = type.toLowerCase();
+    const gateways = await this.gatewayModel.find(filter).exec();
     const picked = gateways.find(g => g.isActive) || gateways[0];
     if (!picked) {
-      throw new NotFoundException(`No gateway found for currency "${currency}"`);
+      throw new NotFoundException(
+        `No ${type ? `${type} ` : ''}gateway found for currency "${currency}"`,
+      );
     }
     const config = this.toConfig(picked);
-    this.cache.set(currency, config);
+    this.cache.set(this.cacheKey(currency, type), config);
     return config;
   }
 

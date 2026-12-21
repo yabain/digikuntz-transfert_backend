@@ -80,7 +80,7 @@ describe('FlutterwaveApiService', () => {
       );
 
       await expect(service.getSecretKey('XAF')).resolves.toBe(SECRET);
-      expect(gatewayLoader.getConfig).toHaveBeenCalledWith('XAF');
+      expect(gatewayLoader.getConfig).toHaveBeenCalledWith('XAF', 'flutterwave');
     });
 
     it('falls back to secretKey and defaults the currency to XAF', async () => {
@@ -89,7 +89,7 @@ describe('FlutterwaveApiService', () => {
       );
 
       await expect(service.getSecretKey()).resolves.toBe(SECRET);
-      expect(gatewayLoader.getConfig).toHaveBeenCalledWith('XAF');
+      expect(gatewayLoader.getConfig).toHaveBeenCalledWith('XAF', 'flutterwave');
     });
 
     it('hasCredentials never throws when the gateway cannot be loaded', async () => {

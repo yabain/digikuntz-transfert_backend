@@ -51,7 +51,7 @@ export class FlutterwaveApiService {
    * @throws {NotFoundException} - When no gateway is configured for the currency.
    */
   async getSecretKey(currency = 'XAF'): Promise<string> {
-    const config = await this.gatewayLoader.getConfig(currency);
+    const config = await this.gatewayLoader.getConfig(currency, 'flutterwave');
     return (
       config?.credentials?.FLUTTERWAVE_SECRET_KEY ||
       config?.credentials?.secretKey ||

@@ -3,6 +3,9 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { FlutterwaveModule } from 'src/flutterwave/flutterwave.module';
 import { UserModule } from 'src/user/user.module';
 import { BalanceModule } from 'src/balance/balance.module';
+import { SystemModule } from 'src/system/system.module';
+import { PaymentMethodModule } from 'src/payment-method/payment-method.module';
+import { Gateway, GatewaySchema } from 'src/gateway/gateway.schema';
 import {
   PaymentRequest,
   PaymentRequestSchema,
@@ -17,9 +20,12 @@ import { Transaction, TransactionSchema } from 'src/transaction/transaction.sche
     forwardRef(() => UserModule),
     BalanceModule,
     forwardRef(() => FlutterwaveModule),
+    SystemModule,
+    PaymentMethodModule,
     MongooseModule.forFeature([
       { name: PaymentRequest.name, schema: PaymentRequestSchema },
       { name: Transaction.name, schema: TransactionSchema },
+      { name: Gateway.name, schema: GatewaySchema },
     ]),
   ],
   controllers: [PaymentRequestController],

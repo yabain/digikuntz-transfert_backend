@@ -129,24 +129,23 @@ export class FlutterwaveService {
     if (gatewayId) {
       this.logger.log(`loadDbCredentials: loading gateway by id=${gatewayId}`);
       gateway = await this.gatewayModel.findById(gatewayId).exec();
-    } else {
+      if (gateway && String(gateway.type).toLowerCase() !== 'flutterwave') {
+        this.logger.warn(
+          `loadDbCredentials: gateway id=${gatewayId} is type=${gateway.type}, expected flutterwave; falling back to active flutterwave gateway`,
+        );
+        gateway = null;
+      }
+    }
+    if (!gateway) {
       const cur = currency || 'XAF';
       this.logger.log(`loadDbCredentials: loading gateway by currency=${cur}`);
       gateway = await this.gatewayModel
         .findOne({ type: 'flutterwave', currency: cur, isActive: true })
         .exec();
-      if (!gateway) {
-        this.logger.log(
-          `loadDbCredentials: no flutterwave gateway for ${cur}, trying any active gateway`,
-        );
-        gateway = await this.gatewayModel
-          .findOne({ currency: cur, isActive: true })
-          .exec();
-      }
     }
     if (!gateway) {
       this.logger.warn(
-        `loadDbCredentials: no gateway found (gatewayId=${gatewayId}, currency=${currency})`,
+        `loadDbCredentials: no flutterwave gateway found (gatewayId=${gatewayId}, currency=${currency})`,
       );
       return;
     }
@@ -165,6 +164,30 @@ export class FlutterwaveService {
       this.logger.error(
         `loadDbCredentials: failed to decrypt/set credentials: ${e.message}`,
       );
+    }
+  }
+
+  /**
+   * Charge les identifiants Flutterwave adaptés à un payin avant toute
+   * vérification upstream (webhook ou cron). Sans cela, un processus fraîchement
+   * démarré gardait `fwSecret` vide et la re-vérification `verify_by_reference`
+   * échouait en 401/503, laissant la transaction en `pending` malgré un succès
+   * côté Flutterwave.
+   */
+  private async ensureFlutterwaveCredentialsForPayin(
+    txRef: string,
+  ): Promise<void> {
+    if (!txRef) return;
+    const lookup = (this.payinService as any)?.getPayinByTxRef;
+    if (typeof lookup !== 'function') return;
+    const local: any = await lookup.call(this.payinService, txRef);
+    const provider = String(local?.provider || '').toLowerCase();
+    if (provider && provider !== PayinProvider.FLUTTERWAVE) return;
+    const currency = String(local?.currency || '')
+      .trim()
+      .toUpperCase();
+    if (currency) {
+      await this.loadDbCredentials(currency);
     }
   }
 
@@ -2351,6 +2374,7 @@ export class FlutterwaveService {
   }
 
   async verifyPayin(txRef: string, flwTxId?: string) {
+    await this.ensureFlutterwaveCredentialsForPayin(txRef);
     const payin: any = await this.payinService.verifyPayin(
       txRef,
       false,
@@ -2447,6 +2471,7 @@ export class FlutterwaveService {
   }
 
   async verifyAndClosePayin(txRef: string, flwTxId?: string) {
+    await this.ensureFlutterwaveCredentialsForPayin(txRef);
     const payin: any = await this.payinService.verifyPayin(
       txRef,
       true,
@@ -3368,18 +3393,33 @@ export class FlutterwaveService {
    */
   private async collectAcceptedWebhookHashes(): Promise<string[]> {
     try {
-      const configs = await this.gatewayLoader.loadAllConfigs();
+      // Requête directe sur les passerelles Flutterwave : `GatewayLoaderService`
+      // ne conserve qu'une passerelle active par devise, et EasyTransact peut
+      // désormais partager XAF avec Flutterwave. On ne doit jamais perdre le
+      // hash Flutterwave à cause de l'ordre des documents.
+      const gateways = await this.gatewayModel
+        .find({ type: 'flutterwave' })
+        .exec();
       const hashes = new Set<string>();
 
-      for (const config of configs.values()) {
-        if (String((config as any)?.type) !== 'flutterwave') continue;
+      for (const gateway of gateways || []) {
+        try {
+          const decrypted = this.cryptService.decryptWithPassphrase(
+            gateway.credentials,
+          );
+          const credentials: any = JSON.parse(decrypted);
+          const hash =
+            credentials?.secretHash || credentials?.FLUTTERWAVE_SECRET_HASH;
 
-        const credentials: any = (config as any)?.credentials ?? {};
-        const hash =
-          credentials.secretHash || credentials.FLUTTERWAVE_SECRET_HASH;
-
-        if (typeof hash === 'string' && hash.length > 0) {
-          hashes.add(hash);
+          if (typeof hash === 'string' && hash.length > 0) {
+            hashes.add(hash);
+          }
+        } catch (error: any) {
+          this.logger.warn(
+            `Could not read webhook hash for gateway ${String(gateway._id)}: ${
+              error?.message ?? 'unknown error'
+            }`,
+          );
         }
       }
 
@@ -3406,6 +3446,18 @@ export class FlutterwaveService {
     const txRef = body?.data?.tx_ref;
     const flwStatus = body?.data?.status;
     const signature = (req.headers as any)['verif-hash'] as string | undefined;
+
+    // Re-vérification upstream : les identifiants doivent être chargés pour la
+    // devise du webhook (ou celle du payin local à défaut), même après un
+    // redémarrage et sans appel API préalable.
+    const webhookCurrency = String(body?.data?.currency || '')
+      .trim()
+      .toUpperCase();
+    if (webhookCurrency) {
+      await this.loadDbCredentials(webhookCurrency);
+    } else if (txRef) {
+      await this.ensureFlutterwaveCredentialsForPayin(String(txRef));
+    }
 
     let result: any;
     try {
