@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
@@ -486,7 +487,60 @@ export class EasyTransactService {
     return headers;
   }
 
-  private async request<T>(
+  
+  /**
+   * Récupère le solde de la portefeuille partenaire EasyTransact.
+   *
+   * Appelle `GET /api/v1/partner/wallets/balance`.
+   *
+   * Format de réponse attendu :
+   *   {"XAF":{"total":"527.0000","balance":"527.0000"}}
+   * ou { "XAF": { "total": "...", "balance": "..." }, "NGN": { ... } }
+   *
+   * @returns {Record<string, {total: string, balance: string}>} mappe devise → total/balance
+   * @throws {HttpException} si la passerelle n'est pas configurée
+   */
+  async getWalletBalance(): Promise<Record<string, {total: string, balance: string}>> {
+    if (!this._apiKey) {
+      throw new HttpException(
+        {
+          message: 'EasyTransact gateway is not configured (missing EASY_TRANSACT_API_KEY)',
+          code: 'EASY_TRANSACT_NOT_CONFIGURED',
+        },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+    const url = `${this._baseUrl}/api/v1/partner/wallets/balance`;
+    try {
+      const raw = await firstValueFrom(
+        this.http.get<Record<string, Record<string, string>>>(
+          url,
+          {
+            headers: {
+              'X-API-KEY': this._apiKey,
+              Accept: 'application/json',
+            },
+          },
+        ),
+      );
+      // Normaliser les clés en majuscules et s'assurer que chaque devise a
+      // des champs total/balance chaîne de caractères.
+      const normalized: Record<string, {total: string, balance: string}> = {};
+      for (const [currency, data] of Object.entries(raw || {})) {
+        const c = String(currency).toUpperCase();
+        if (typeof data === 'object' && data !== null) {
+          normalized[c] = {
+            total: String(data.total || data.Total || '0'),
+            balance: String(data.balance || data.Balance || '0'),
+          };
+        }
+      }
+      return normalized;
+    } catch (error: unknown) {
+      throw this.toHttpException(error, 'GET', '/api/v1/partner/wallets/balance');
+    }
+  }
+private async request<T>(
     method: 'GET' | 'POST',
     path: string,
     body?: unknown,
