@@ -217,7 +217,20 @@ Pour les comptes migrés vers le portefeuille unique, l’ancien endpoint
 Documentation :
 https://docs.easy-transact.net/docs/payments/cross-country-payouts
 
-============================================================ 5. GÉNÉRER
+
+
+
+============================================================ 5. RÉCUPÉRER
+LE SOLDE
+============================================================
+
+en curl on a
+curl -X GET https://api.easy-transact.net/api/v1/partner/wallets/balance   -H "X-API-KEY: sk_live_votre_cle"
+
+Exemple de réponse :
+{"XAF":{"total":"527.0000","balance":"527.0000"}
+
+============================================================ 6. GÉNÉRER
 UN LIEN DE PAIEMENT
 ============================================================
 
