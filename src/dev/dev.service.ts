@@ -606,9 +606,9 @@ export class DevService {
     return this.autoApproveMode;
   }
 
-  setAutoApproveState(mode?: AutoApproveMode): boolean {
+  setAutoApproveState(mode?: AutoApproveMode): AutoApproveMode {
     this.autoApproveMode = mode ?? AutoApproveMode.DISABLED;
-    return this.autoApproveMode !== AutoApproveMode.DISABLED;
+    return this.autoApproveMode;
   }
 
   async createPayinTransaction(transactionData: any, userId): Promise<any> {
