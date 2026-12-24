@@ -26,6 +26,12 @@ import {
 } from 'src/flutterwave/mobile-money-network.util';
 import { ConfigService } from '@nestjs/config';
 
+export enum AutoApproveMode {
+  DISABLED = 'disabled',
+  IMMEDIATE = 'instant',
+  ONE_HOUR = 'one_hour',
+}
+
 @Injectable()
 export class DevService {
   private readonly logger = new Logger(DevService.name);
@@ -594,15 +600,15 @@ export class DevService {
     }
   }
 
-  private autoApproveEnabled = false;
+  private autoApproveMode: AutoApproveMode = AutoApproveMode.DISABLED;
 
-  getAutoApproveState(): boolean {
-    return this.autoApproveEnabled;
+  getAutoApproveState(): AutoApproveMode {
+    return this.autoApproveMode;
   }
 
-  setAutoApproveState(enabled: boolean): boolean {
-    this.autoApproveEnabled = !!enabled;
-    return this.autoApproveEnabled;
+  setAutoApproveState(mode?: AutoApproveMode): boolean {
+    this.autoApproveMode = mode ?? AutoApproveMode.DISABLED;
+    return this.autoApproveMode !== AutoApproveMode.DISABLED;
   }
 
   async createPayinTransaction(transactionData: any, userId): Promise<any> {

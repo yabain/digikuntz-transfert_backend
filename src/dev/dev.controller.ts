@@ -15,7 +15,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { Dev } from './dev.schema';
-import { DevService } from './dev.service';
+import { DevService, AutoApproveMode } from './dev.service';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -727,16 +727,16 @@ export class DevController {
   }
 
   @Get('auto-approve')
-  @ApiOperation({ summary: 'Get auto-approve cron toggle state' })
+  @ApiOperation({ summary: 'Get auto-approve mode (disabled | instant | one_hour)' })
   async getAutoApprove(): Promise<any> {
-    return { enabled: this.devService.getAutoApproveState() };
+    return { mode: this.devService.getAutoApproveState() };
   }
 
   @Put('auto-approve')
-  @ApiOperation({ summary: 'Toggle auto-approve cron (admin/API)' })
-  @ApiBody({ schema: { example: { enabled: true } } })
-  async setAutoApprove(@Body() body: { enabled: boolean }): Promise<any> {
-    return { enabled: this.devService.setAutoApproveState(body.enabled) };
+  @ApiOperation({ summary: 'Set auto-approve mode (disabled | instant | one_hour)' })
+  @ApiBody({ schema: { example: { mode: 'disabled' } } })
+  async setAutoApprove(@Body() body: { mode?: AutoApproveMode }): Promise<any> {
+    return { mode: this.devService.setAutoApproveState(body.mode) };
   }
 
     @Get('api-doc')

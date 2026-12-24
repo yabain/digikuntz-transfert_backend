@@ -4,8 +4,8 @@ import { Model } from 'mongoose';
 import { Cron } from '@nestjs/schedule';
 import { Transaction } from '../transaction/transaction.schema';
 import { TStatus } from '../transaction/transaction.schema';
+import { DevService, AutoApproveMode } from '../dev/dev.service';
 import { FlutterwaveService } from '../flutterwave/flutterwave.service';
-import { DevService } from '../dev/dev.service';
 
 @Injectable()
 export class AutoApprovePayoutCron {
@@ -19,8 +19,17 @@ export class AutoApprovePayoutCron {
 
   @Cron('*/5 * * * *')
   async handleAutoApprove() {
-    if (!this.devService.getAutoApproveState()) return;
-    const cutoff = new Date(Date.now() - 60 * 60 * 1000); // 60 min
+    const mode = this.devService.getAutoApproveState();
+
+    if (mode === AutoApproveMode.DISABLED) return;
+
+    // Définir le cutoff selon le mode :
+    //   IMMEDIATE => aucun délai (valeur très ancienne)
+    //   ONE_HOUR  => 60 min
+    const oneHourMs = 60 * 60 * 1000;
+    const cutoff = mode === AutoApproveMode.ONE_HOUR
+      ? new Date(Date.now() - oneHourMs)
+      : new Date(0); // epoch => everything qualifies for IMMEDIATE
 
     const pending = await this.transactionModel
       .find({
@@ -38,7 +47,11 @@ export class AutoApprovePayoutCron {
 
     if (!pending.length) return;
 
-    this.logger.log(`Auto-approve: ${pending.length} pending payout(s) older than 60min`);
+    const label = mode === AutoApproveMode.ONE_HOUR
+      ? 'older than 60min'
+      : 'immediate (no age filter)';
+
+    this.logger.log(`Auto-approve (${label}): ${pending.length} pending payout(s)`);
 
     for (const tx of pending) {
       if (!tx.userId) continue;
