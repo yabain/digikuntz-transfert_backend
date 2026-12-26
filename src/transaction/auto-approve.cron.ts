@@ -29,19 +29,26 @@ export class AutoApprovePayoutCron {
     const oneHourMs = 60 * 60 * 1000;
     const cutoff = mode === AutoApproveMode.ONE_HOUR
       ? new Date(Date.now() - oneHourMs)
-      : new Date(0); // epoch => everything qualifies for IMMEDIATE
+      : null; // null => no age filter (IMMEDIATE/instant)
+
+    // Build the query. The `updatedAt` age filter only applies for ONE_HOUR
+    // mode: immediate mode must approve ALL pending PAYINSUCCESS payout
+    // transactions regardless of their age.
+    const query: any = {
+      status: TStatus.PAYINSUCCESS,
+      $or: [
+        { transactionType: 'transfer' },
+        { transactionType: 'withdrawal' },
+        { transactionType: 'systemWithdrawal' },
+        { transactionType: 'apiCall', isApiPayout: true },
+      ],
+    };
+    if (mode === AutoApproveMode.ONE_HOUR) {
+      query.updatedAt = { $lt: cutoff };
+    }
 
     const pending = await this.transactionModel
-      .find({
-        status: TStatus.PAYINSUCCESS,
-        updatedAt: { $lt: cutoff },
-        $or: [
-          { transactionType: 'transfer' },
-          { transactionType: 'withdrawal' },
-          { transactionType: 'systemWithdrawal' },
-          { transactionType: 'apiCall', isApiPayout: true },
-        ],
-      })
+      .find(query)
       .lean()
       .exec();
 
