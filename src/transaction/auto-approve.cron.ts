@@ -24,18 +24,19 @@ export class AutoApprovePayoutCron {
     if (mode === AutoApproveMode.DISABLED) return;
 
     // Définir le cutoff selon le mode :
-    //   IMMEDIATE => aucun délai (valeur très ancienne)
-    //   ONE_HOUR  => 60 min
+    //   IMMEDIATE => 15 secondes
+    //   ONE_HOUR  => 60 minutes
     const oneHourMs = 60 * 60 * 1000;
-    const cutoff = mode === AutoApproveMode.ONE_HOUR
-      ? new Date(Date.now() - oneHourMs)
-      : null; // null => no age filter (IMMEDIATE/instant)
+    const instantMs = 15 * 1000;
+    const cutoff =
+      mode === AutoApproveMode.ONE_HOUR
+        ? new Date(Date.now() - oneHourMs)
+        : new Date(Date.now() - instantMs);
 
-    // Build the query. The `updatedAt` age filter only applies for ONE_HOUR
-    // mode: immediate mode must approve ALL pending PAYINSUCCESS payout
-    // transactions regardless of their age.
+    // Toutes les modes actifs appliquent le filtre de date : seul le seuil diffère.
     const query: any = {
       status: TStatus.PAYINSUCCESS,
+      updatedAt: { $lt: cutoff },
       $or: [
         { transactionType: 'transfer' },
         { transactionType: 'withdrawal' },
@@ -43,9 +44,6 @@ export class AutoApprovePayoutCron {
         { transactionType: 'apiCall', isApiPayout: true },
       ],
     };
-    if (mode === AutoApproveMode.ONE_HOUR) {
-      query.updatedAt = { $lt: cutoff };
-    }
 
     const pending = await this.transactionModel
       .find(query)
@@ -56,7 +54,7 @@ export class AutoApprovePayoutCron {
 
     const label = mode === AutoApproveMode.ONE_HOUR
       ? 'older than 60min'
-      : 'immediate (no age filter)';
+      : 'older than 15s';
 
     this.logger.log(`Auto-approve (${label}): ${pending.length} pending payout(s)`);
 
