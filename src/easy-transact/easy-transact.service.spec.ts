@@ -10,7 +10,7 @@ import {
 } from './easy-transact.service';
 
 const buildService = () => {
-  const http = { request: jest.fn() };
+  const http = { request: jest.fn(), get: jest.fn() };
   return { http, service: new EasyTransactService(http as any) };
 };
 
@@ -84,6 +84,56 @@ describe('EasyTransact status & phone helpers', () => {
     expect(normalizeEasyTransactMsisdn('237691224472', 'CM')).toBe('237691224472');
     expect(normalizeEasyTransactMsisdn('691224472', 'ZZ')).toBe('691224472');
     expect(normalizeEasyTransactMsisdn('', 'CM')).toBe('');
+  });
+});
+
+describe('EasyTransactService.getWalletBalance', () => {
+  it('unwraps AxiosResponse .data and normalizes currency keys', async () => {
+    const { service, http } = buildService();
+    service.setCredentials({ apiKey: 'key' });
+    http.get.mockReturnValue(
+      of({
+        data: {
+          XAF: { total: '527.0000', balance: '527.0000' },
+          NGN: { total: '1000', balance: '800' },
+        },
+      }),
+    );
+
+    const res = await service.getWalletBalance();
+
+    expect(http.get).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({
+      XAF: { total: '527.0000', balance: '527.0000' },
+      NGN: { total: '1000', balance: '800' },
+    });
+  });
+
+  it('falls back to response object when data is missing', async () => {
+    const { service, http } = buildService();
+    service.setCredentials({ apiKey: 'key' });
+    http.get.mockReturnValue(of({ XAF: { total: '0', balance: '0' } }));
+
+    const res = await service.getWalletBalance();
+
+    expect(res).toEqual({ XAF: { total: '0', balance: '0' } });
+  });
+
+  it('returns empty map when payload is empty', async () => {
+    const { service, http } = buildService();
+    service.setCredentials({ apiKey: 'key' });
+    http.get.mockReturnValue(of({ data: {} }));
+
+    const res = await service.getWalletBalance();
+
+    expect(res).toEqual({});
+  });
+
+  it('throws NOT_CONFIGURED when API key missing', async () => {
+    const { service } = buildService();
+    await expect(service.getWalletBalance()).rejects.toMatchObject({
+      status: 503,
+    });
   });
 });
 

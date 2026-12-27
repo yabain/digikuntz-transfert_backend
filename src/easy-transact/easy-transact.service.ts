@@ -512,7 +512,7 @@ export class EasyTransactService {
     }
     const url = `${this._baseUrl}/api/v1/partner/wallets/balance`;
     try {
-      const raw = await firstValueFrom(
+      const response = await firstValueFrom(
         this.http.get<Record<string, Record<string, string>>>(
           url,
           {
@@ -526,7 +526,8 @@ export class EasyTransactService {
       // Normaliser les clés en majuscules et s'assurer que chaque devise a
       // des champs total/balance chaîne de caractères.
       const normalized: Record<string, {total: string, balance: string}> = {};
-      for (const [currency, data] of Object.entries(raw || {})) {
+      const payload = response?.data ?? response;
+      for (const [currency, data] of Object.entries(payload || {})) {
         const c = String(currency).toUpperCase();
         if (typeof data === 'object' && data !== null) {
           normalized[c] = {
