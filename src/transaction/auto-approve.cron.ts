@@ -17,7 +17,8 @@ export class AutoApprovePayoutCron {
     private devService: DevService,
   ) {}
 
-  @Cron('*/5 * * * *')
+  // Toutes les 30 secondes (champ « secondes » inclus : expression à 6 champs).
+  @Cron('*/30 * * * * *')
   async handleAutoApprove() {
     const mode = this.devService.getAutoApproveState();
 
