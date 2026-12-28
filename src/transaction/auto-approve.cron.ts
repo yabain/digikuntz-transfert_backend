@@ -34,7 +34,9 @@ export class AutoApprovePayoutCron {
         ? new Date(Date.now() - oneHourMs)
         : new Date(Date.now() - instantMs);
 
-    // Toutes les modes actifs appliquent le filtre de date : seul le seuil diffère.
+    // Same behavior as ONE_HOUR: transactions older than the mode's threshold.
+    //   ONE_HOUR → older than 60 minutes
+    //   IMMEDIATE / INSTANT → older than 15 seconds
     const query: any = {
       status: TStatus.PAYINSUCCESS,
       updatedAt: { $lt: cutoff },
@@ -45,7 +47,6 @@ export class AutoApprovePayoutCron {
         { transactionType: 'apiCall', isApiPayout: true },
       ],
     };
-
     const pending = await this.transactionModel
       .find(query)
       .lean()

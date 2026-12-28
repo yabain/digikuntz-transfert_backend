@@ -3220,13 +3220,16 @@ export class FlutterwaveService {
 
     let methodGwId: string | undefined;
     let method: any = null;
-    if (tx?.paymentMethod) {
+    // API payouts (and older transactions) may only carry the operator code in
+    // `bankCode` without a `paymentMethod`, so fall back to it for routing.
+    const methodCode = tx?.paymentMethod || tx?.bankCode;
+    if (methodCode) {
       method =
         (await this.paymentMethodService
-          .findActivePayoutByCode(tx.paymentMethod, currency)
+          .findActivePayoutByCode(methodCode, currency)
           .catch(() => null)) ||
         (await this.paymentMethodService
-          .findByCode(tx.paymentMethod)
+          .findByCode(methodCode)
           .catch(() => null));
       const gw = method?.gatewayId as any;
       methodGwId = gw?._id ? String(gw._id) : gw ? String(gw) : undefined;

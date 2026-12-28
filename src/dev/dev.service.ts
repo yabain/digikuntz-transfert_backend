@@ -471,6 +471,7 @@ export class DevService {
       throw new ConflictException('Insufficient balance');
     }
 
+    const normalizedBankCode = (data.accountBankCode || '').toUpperCase();
     const txRef = this.payoutService.generateTxRef('txApiPayout');
     const transactionData: any = {
       transactionRef: this.transactionService.generateInRef(),
@@ -490,7 +491,8 @@ export class DevService {
       receiverCountry: user.countryId.name,
       receiverCurrency: data.currency,
       receiverCountryCode: user.countryId?.code,
-      bankCode: (data.accountBankCode || '').toUpperCase(),
+      bankCode: normalizedBankCode,
+      paymentMethod: normalizedBankCode,
       bankAccountNumber: data.accountNumber,
       raisonForTransfer: data.narration || 'API Payout',
       status: TStatus.PAYINSUCCESS,

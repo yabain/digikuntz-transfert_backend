@@ -582,9 +582,6 @@ export class TransactionService {
     const currentPage = Number(query?.page) || 1;
     const skip = resPerPage * (currentPage - 1);
 
-    const eightHoursAgo = new Date();
-    eightHoursAgo.setMinutes(eightHoursAgo.getMinutes() - 480);
-
     const res = await this.transactionModel.aggregate([
       {
         $match: {
@@ -599,10 +596,7 @@ export class TransactionService {
                 { transactionType: { $in: ['transfer', 'withdrawal'] } },
                 { isApiPayout: true },
               ],
-            },
-            {
-              updatedAt: { $lt: eightHoursAgo },
-            },
+            }
           ],
         },
       },

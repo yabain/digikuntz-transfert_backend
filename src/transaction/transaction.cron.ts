@@ -20,7 +20,8 @@ export class TransactionCron {
     private readonly auditLogService: AuditLogService,
   ) {}
 
-  @Cron(CronExpression.EVERY_MINUTE)
+  // Toutes les 30 secondes — valide les payins et payouts en attente pour toutes les passerelles.
+  @Cron('*/30 * * * * *')
   async handleCron() {
     await this.lockService.withLock('cron:transaction:verify', 120_000, async () => {
       this.logger.debug('Cron check processing Transaction');
