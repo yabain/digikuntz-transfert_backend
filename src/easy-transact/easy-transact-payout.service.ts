@@ -390,7 +390,9 @@ export class EasyTransactPayoutService {
         TStatus.PAYOUTSUCCESS,
         result.raw,
       );
-      this.notifySuccess(transaction);
+      if (transaction?.status === TStatus.PAYOUTSUCCESS) {
+        this.notifySuccess(transaction);
+      }
       await this.transitionPayout(
         localPayout.reference,
         PayoutStatus.SUCCESSFUL,
@@ -405,9 +407,11 @@ export class EasyTransactPayoutService {
         TStatus.PAYOUTERROR,
         result.raw,
       );
-      void this.operationNotificationService
-        .notifyAdminPayoutFailed(transaction)
-        .catch(() => undefined);
+      if (transaction?.status === TStatus.PAYOUTERROR) {
+        void this.operationNotificationService
+          .notifyAdminPayoutFailed(transaction)
+          .catch(() => undefined);
+      }
       await this.transitionPayout(
         localPayout.reference,
         PayoutStatus.FAILED,
@@ -504,7 +508,12 @@ export class EasyTransactPayoutService {
         TStatus.PAYOUTSUCCESS,
         raw,
       );
-      if (options.notify !== false) this.notifySuccess(transaction);
+      if (
+        options.notify !== false &&
+        transaction?.status === TStatus.PAYOUTSUCCESS
+      ) {
+        this.notifySuccess(transaction);
+      }
       const updated = await this.transitionPayout(
         reference,
         PayoutStatus.SUCCESSFUL,
@@ -545,7 +554,10 @@ export class EasyTransactPayoutService {
         TStatus.PAYOUTERROR,
         raw,
       );
-      if (options.notify !== false) {
+      if (
+        options.notify !== false &&
+        transaction?.status === TStatus.PAYOUTERROR
+      ) {
         void this.operationNotificationService
           .notifyAdminPayoutFailed(transaction)
           .catch(() => undefined);
