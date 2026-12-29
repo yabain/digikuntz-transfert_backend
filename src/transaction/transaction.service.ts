@@ -66,8 +66,10 @@ const TRANSACTION_STATUS_FROM: Record<TStatus, TStatus[]> = {
     TStatus.PAYOUTPENDING,
     TStatus.PAYOUTERROR,
   ],
-  [TStatus.PAYOUTSUCCESS]: [TStatus.PAYOUTPENDING],
-  [TStatus.PAYOUTERROR]: [TStatus.PAYOUTPENDING],
+  // PAYOUTCLOSED n'a jamais remboursé le solde (contrairement à PAYOUTERROR) :
+  // une confirmation provider ultérieure doit pouvoir corriger le statut.
+  [TStatus.PAYOUTSUCCESS]: [TStatus.PAYOUTPENDING, TStatus.PAYOUTCLOSED],
+  [TStatus.PAYOUTERROR]: [TStatus.PAYOUTPENDING, TStatus.PAYOUTCLOSED],
   [TStatus.PAYOUTCLOSED]: [TStatus.PAYOUTPENDING, TStatus.PAYOUTERROR],
   [TStatus.PAYOUTREJECTED]: [TStatus.PAYINSUCCESS],
   [TStatus.ERROR]: [TStatus.INITIALIZED, TStatus.PAYINPENDING],
@@ -593,7 +595,7 @@ export class TransactionService {
             },
             {
               $or: [
-                { transactionType: { $in: ['transfer', 'withdrawal'] } },
+                { transactionType: { $in: ['transfer', 'withdrawal', 'systemWithdrawal'] } },
                 { isApiPayout: true },
               ],
             }
@@ -781,13 +783,33 @@ export class TransactionService {
     let payout: any = await this.getPayoutByTxRef(transactionData.txRef);
     if (!payout) {
       payout = await this.getPayout(transactionData.txRef);
-      if (!payout) {
-        console.log(`[TransactionCron] tx=${transactionData.txRef} → aucun payout trouvé, fermeture`);
-        return this.updateTransactionStatus(
-          transactionData._id,
-          TStatus.PAYOUTCLOSED,
+    }
+    if (!payout && transactionData._id) {
+      payout = await this.payoutModel
+        .findOne({ transactionId: transactionData._id })
+        .lean()
+        .exec();
+    }
+    if (!payout) {
+      // Course possible pendant l'initiation : la transaction passe
+      // PAYOUTPENDING avant la création du document Payout. On laisse une
+      // grâce de 2 min avant de clore pour ne jamais annuler un payout en cours.
+      const updatedAtMs = transactionData.updatedAt
+        ? new Date(transactionData.updatedAt).getTime()
+        : 0;
+      const pendingForMs = Date.now() - updatedAtMs;
+      const graceMs = 2 * 60 * 1000;
+      if (updatedAtMs > 0 && pendingForMs < graceMs) {
+        console.log(
+          `[TransactionCron] tx=${transactionData.txRef} → payout pas encore créé (grâce ${Math.round(pendingForMs / 1000)}s/${graceMs / 1000}s), report`,
         );
+        return false;
       }
+      console.log(`[TransactionCron] tx=${transactionData.txRef} → aucun payout trouvé, fermeture`);
+      return this.updateTransactionStatus(
+        transactionData._id,
+        TStatus.PAYOUTCLOSED,
+      );
     }
 
     console.log(`[TransactionCron] tx=${transactionData.txRef} → payout trouvé status=${payout.status} flwTxId=${payout.flwTxId || payout.raw?.id} reference=${payout.reference}`);
@@ -802,11 +824,20 @@ export class TransactionService {
       return this.updateTransactionStatus(transactionData._id, TStatus.PAYOUTERROR);
     }
 
-    // Paiements non-Flutterwave (Paystack/M-Pesa) : pas de vérification FW possible
+    // Paiements non-Flutterwave : déléguer la vérification au service du
+    // provider (EasyTransact, Paystack, M-Pesa) qui applique les transitions
+    // terminales et met à jour la transaction.
     const provider = String(payout?.provider || 'flutterwave').toLowerCase();
     if (provider !== 'flutterwave') {
-      console.log(`[TransactionCron] → provider="${provider}" non pris en charge par la vérification FW`);
-      return false;
+      try {
+        await this.flutterwaveService.verifyPayout(payout.reference, true);
+        return this.transactionModel.findById(transactionData._id).lean().exec();
+      } catch (err: any) {
+        console.log(
+          `[TransactionCron] → vérification provider="${provider}" échouée: ${err?.message || err}`,
+        );
+        return false;
+      }
     }
 
     // Statut non terminal : vérifier directement chez Flutterwave

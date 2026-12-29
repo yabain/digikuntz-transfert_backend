@@ -272,6 +272,7 @@ export class EasyTransactPayoutService {
       local.status === PayoutStatus.SUCCESSFUL ||
       local.status === PayoutStatus.FAILED
     ) {
+      await this.reconcileTransactionWithTerminalPayout(local);
       return local;
     }
 
@@ -485,9 +486,11 @@ export class EasyTransactPayoutService {
 
     if (mapped === 'successful') {
       if (local.status === PayoutStatus.SUCCESSFUL) {
+        await this.reconcileTransactionWithTerminalPayout(local);
         return { payout: local };
       }
       if (local.status === PayoutStatus.FAILED) {
+        await this.reconcileTransactionWithTerminalPayout(local);
         return { payout: local, ignored: 'already_failed' };
       }
       if (!transactionId) {
@@ -528,6 +531,7 @@ export class EasyTransactPayoutService {
         return { payout: local, ignored: 'already_successful' };
       }
       if (local.status === PayoutStatus.FAILED) {
+        await this.reconcileTransactionWithTerminalPayout(local);
         return { payout: local, ignored: 'already_failed' };
       }
       if (!transactionId) {
@@ -701,6 +705,44 @@ export class EasyTransactPayoutService {
 
   private isAmbiguousError(details: any): boolean {
     return details?.code === 'EASY_TRANSACT_AMBIGUOUS';
+  }
+
+  /**
+   * Un payout terminal peut rester désynchronisé de sa transaction (par ex.
+   * transaction passée PAYOUTCLOSED par l'ancien cron avant la création du
+   * payout). On répare la transaction sans rejouer les notifications si elle
+   * est déjà au bon statut.
+   */
+  private async reconcileTransactionWithTerminalPayout(
+    local: any,
+  ): Promise<void> {
+    const transactionId = String(local?.transactionId || '');
+    if (!transactionId) return;
+    const target =
+      local.status === PayoutStatus.SUCCESSFUL
+        ? TStatus.PAYOUTSUCCESS
+        : TStatus.PAYOUTERROR;
+    try {
+      const before = await this.transactionService.findById(transactionId);
+      if (!before || before.status === target) return;
+      const transaction = await this.transactionService.updateTransactionStatus(
+        transactionId,
+        target,
+        local.raw,
+      );
+      if (transaction?.status !== target) return;
+      if (target === TStatus.PAYOUTSUCCESS) {
+        this.notifySuccess(transaction);
+      } else {
+        void this.operationNotificationService
+          .notifyAdminPayoutFailed(transaction)
+          .catch(() => undefined);
+      }
+    } catch (error: any) {
+      this.logger.warn(
+        `Unable to reconcile transaction ${transactionId} from payout ${local?.reference}: ${error?.message || error}`,
+      );
+    }
   }
 
   private notifySuccess(transaction: any): void {

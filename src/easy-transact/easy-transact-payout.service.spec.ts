@@ -354,6 +354,54 @@ describe('EasyTransactPayoutService.verifyPayout', () => {
     expect(result.status).toBe(PayoutStatus.SUCCESSFUL);
   });
 
+  it('reconciles a PAYOUTCLOSED transaction when payout is already SUCCESSFUL', async () => {
+    const m = build({
+      transaction: { status: TStatus.PAYOUTCLOSED },
+      localPayout: {
+        reference: 'txPayout-1',
+        provider: PayoutProvider.EASY_TRANSACT,
+        status: PayoutStatus.SUCCESSFUL,
+        transactionId: TX_ID,
+        raw: { status: 'SUCCESS' },
+        destinationCurrency: 'XAF',
+        gatewayId: GATEWAY_ID,
+      },
+    });
+
+    await m.service.verifyPayout('txPayout-1');
+
+    expect(m.easyTransactService.getTransactionStatus).not.toHaveBeenCalled();
+    expect(m.transactionService.updateTransactionStatus).toHaveBeenCalledWith(
+      TX_ID,
+      TStatus.PAYOUTSUCCESS,
+      { status: 'SUCCESS' },
+    );
+    expect(
+      m.operationNotificationService.notifyWithdrawalSuccess,
+    ).toHaveBeenCalled();
+  });
+
+  it('does not replay the transition when transaction is already PAYOUTSUCCESS', async () => {
+    const m = build({
+      transaction: { status: TStatus.PAYOUTSUCCESS },
+      localPayout: {
+        reference: 'txPayout-1',
+        provider: PayoutProvider.EASY_TRANSACT,
+        status: PayoutStatus.SUCCESSFUL,
+        transactionId: TX_ID,
+        destinationCurrency: 'XAF',
+        gatewayId: GATEWAY_ID,
+      },
+    });
+
+    await m.service.verifyPayout('txPayout-1');
+
+    expect(m.transactionService.updateTransactionStatus).not.toHaveBeenCalled();
+    expect(
+      m.operationNotificationService.notifyWithdrawalSuccess,
+    ).not.toHaveBeenCalled();
+  });
+
   it('finalizes a successful payout and notifies', async () => {
     const m = build({
       remoteStatus: { status: 'SUCCESS', raw: { status: 'SUCCESS' } },

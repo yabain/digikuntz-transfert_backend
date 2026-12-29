@@ -8,6 +8,7 @@
  * flux payaient le taux système, quel que soit le taux de la méthode.
  */
 import { TransactionService } from './transaction.service';
+import { TStatus } from './transaction.schema';
 
 /**
  * Construit le service avec 15 doublures. On n'exerce que le chemin « frais
@@ -137,5 +138,134 @@ describe('TransactionService.createTransaction — taux de frais', () => {
     expect(saved.commissionPayer).toBe('organization');
     // L'organisation absorbe taxes + commission : le client paie l'estimation.
     expect(saved.paymentWithTaxes).toBe('1000');
+  });
+});
+
+describe('TransactionService.verifyTransactionPayoutStatus — anti-fermeture prématurée', () => {
+  function buildVerify(
+    options: {
+      byTxRef?: any;
+      byReference?: any;
+      byTransactionId?: any;
+      verifyPayout?: jest.Mock;
+    } = {},
+  ) {
+    const payoutModel = {
+      findOne: jest.fn((filter: any) => ({
+        lean: () => ({
+          exec: async () => {
+            if (filter.txRef !== undefined) return options.byTxRef ?? null;
+            if (filter.reference !== undefined) return options.byReference ?? null;
+            if (filter.transactionId !== undefined) {
+              return options.byTransactionId ?? null;
+            }
+            return null;
+          },
+        }),
+      })),
+      findOneAndUpdate: jest.fn(),
+    };
+    const transactionModel = {
+      findById: jest.fn(() => ({
+        lean: () => ({ exec: async () => null }),
+      })),
+    };
+    const flutterwaveService = {
+      verifyPayout: options.verifyPayout ?? jest.fn().mockResolvedValue({}),
+    };
+
+    const service = new TransactionService(
+      transactionModel as any, // transactionModel
+      payoutModel as any, // payoutModel
+      {} as any, // gatewayModel
+      {} as any, // httpService
+      {} as any, // payinService
+      {} as any, // systemService
+      {} as any, // operationNotificationService
+      {} as any, // paymentRequestService
+      {} as any, // servicePaymentService
+      {} as any, // balanceService
+      {} as any, // flutterwaveApi
+      flutterwaveService as any, // flutterwaveService
+      {} as any, // auditLogService
+      {} as any, // systemBalanceService
+      {} as any, // commissionResolver
+    );
+
+    const updateSpy = jest
+      .spyOn(service, 'updateTransactionStatus')
+      .mockImplementation(async (_id: string, status: TStatus) => ({
+        _id,
+        status,
+      }));
+
+    return { service, payoutModel, flutterwaveService, updateSpy };
+  }
+
+  it('ne clôture pas une transaction PAYOUTPENDING toute juste claim sans payout (course cron)', async () => {
+    const { service, updateSpy } = buildVerify();
+
+    const result = await service.verifyTransactionPayoutStatus({
+      _id: 'tx-1',
+      txRef: 'txPayout-fresh',
+      updatedAt: new Date(),
+    });
+
+    expect(result).toBe(false);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('clôture une transaction PAYOUTPENDING ancienne sans aucun payout', async () => {
+    const { service, updateSpy } = buildVerify();
+
+    await service.verifyTransactionPayoutStatus({
+      _id: 'tx-old',
+      txRef: 'txPayout-old',
+      updatedAt: new Date(Date.now() - 10 * 60 * 1000),
+    });
+
+    expect(updateSpy).toHaveBeenCalledWith('tx-old', TStatus.PAYOUTCLOSED);
+  });
+
+  it('retrouve le payout par transactionId et finalise en PAYOUTSUCCESS', async () => {
+    const { service, updateSpy } = buildVerify({
+      byTransactionId: {
+        reference: 'txPayout-1',
+        status: 'SUCCESSFUL',
+        provider: 'easy_transact',
+      },
+    });
+
+    await service.verifyTransactionPayoutStatus({
+      _id: 'tx-1',
+      txRef: 'txPayout-1',
+      updatedAt: new Date(),
+    });
+
+    expect(updateSpy).toHaveBeenCalledWith('tx-1', TStatus.PAYOUTSUCCESS);
+  });
+
+  it('délègue la vérification EasyTransact au service provider au lieu de fermer', async () => {
+    const verifyPayout = jest.fn().mockResolvedValue({});
+    const { service, updateSpy, flutterwaveService } = buildVerify({
+      byReference: {
+        reference: 'txPayout-1',
+        status: 'PENDING',
+        provider: 'easy_transact',
+      },
+      verifyPayout,
+    });
+
+    await service.verifyTransactionPayoutStatus({
+      _id: 'tx-1',
+      txRef: 'txPayout-1',
+      updatedAt: new Date(),
+    });
+
+    expect(flutterwaveService.verifyPayout).toHaveBeenCalledWith(
+      'txPayout-1',
+      true,
+    );
+    expect(updateSpy).not.toHaveBeenCalledWith('tx-1', TStatus.PAYOUTCLOSED);
   });
 });
